@@ -5,9 +5,9 @@
   "main": "server.js",
   "type": "module",
   "scripts": {
-    "start": "node .",
-    "dev": "nodemon .",
-    "test": "node --test test/companion.test.js",
+    "start": "node init && node .",
+    "dev": "node init && nodemon .",
+    "test": "node --test test/companion.test.js test/title.test.js",
     "migrate:mongodb": "node scripts/migrate-mongodb-to-liorandb.js",
     "migrate:mongodb:dry-run": "node scripts/migrate-mongodb-to-liorandb.js --dry-run"
   },

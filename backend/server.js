@@ -13,6 +13,7 @@ import { connectDatabase, closeDatabase, healthCheck } from './db/connection.js'
 import { isValidDocumentId, toDatabaseId } from './db/values.js';
 import { ensureIndexes, getRepositories } from './repositories/index.js';
 import { deterministicMessageId, generateCompanionResponse } from './services/companionService.js';
+import { scheduleConversationTitleGeneration } from './services/conversationTitleService.js';
 import { ollamaClient } from './services/ollamaClient.js';
 import { createTokenSink, startResponseStream, writeResponseEvent } from './services/responseStreamer.js';
 
@@ -807,11 +808,18 @@ app.post('/v1/conversations', async (req, res) => {
     }
     
     // Create new conversation
+    const defaultTitle = `Chat with ${character.name}`;
+    const requestedTitle = typeof title === 'string' ? title.trim() : '';
+    const isDefaultTitle = !requestedTitle || requestedTitle === defaultTitle;
     const newConversation = {
       userId: existingUser._id,
       clerkId,
       characterId: toDatabaseId(characterId),
-      title: title || `Chat with ${character.name}`,
+      title: requestedTitle || defaultTitle,
+      titleSource: isDefaultTitle ? 'default' : 'manual',
+      titleGenerated: false,
+      autoTitleEligible: isDefaultTitle,
+      titleGenerationStatus: isDefaultTitle ? 'idle' : 'cancelled',
       createdAt: new Date(),
       updatedAt: new Date(),
       messageCount: 0,
@@ -975,6 +983,10 @@ app.get('/v1/conversations/:clerkId', async (req, res) => {
           clerkId: 1,
           characterId: 1,
           title: 1,
+        titleSource: 1,
+        titleGenerated: 1,
+        autoTitleEligible: 1,
+        titleGenerationStatus: 1,
           createdAt: 1,
           updatedAt: 1,
           messageCount: 1,
@@ -1102,6 +1114,24 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
       ...conversation,
       messages: existingUserMessage ? existingMessages : [...existingMessages, userMessage],
     };
+    const firstUserMessage = promptConversation.messages.find((candidate) => candidate.role === 'user');
+    const shouldScheduleTitle = Boolean(
+      firstUserMessage
+      && conversation.autoTitleEligible === true
+      && conversation.titleSource === 'default'
+      && (!conversation.titleGenerationStatus || conversation.titleGenerationStatus === 'idle')
+      && (!existingUserMessage || existingUserMessage.id === firstUserMessage.id),
+    );
+    if (shouldScheduleTitle) {
+      void scheduleConversationTitleGeneration({
+        repositories: db,
+        conversationId: toDatabaseId(conversationId),
+        clerkId,
+        character,
+        firstUserMessage: firstUserMessage.content,
+        requestId: requestId || `title_${conversationId}`,
+      });
+    }
     const result = await generateCompanionResponse({
       repositories: db,
       character,
@@ -1255,7 +1285,7 @@ app.put('/v1/conversations/:conversationId/messages/:messageId', async (req, res
     
     // Update conversation
     await conversationsCollection.updateOne(
-      { _id: toDatabaseId(conversationId) },
+      { _id: toDatabaseId(conversationId), clerkId },
       { 
         $set: { 
           messages: messagesToKeep,
@@ -1456,10 +1486,14 @@ app.put('/v1/conversations/:conversationId', async (req, res) => {
     
     // Update conversation
     await conversationsCollection.updateOne(
-      { _id: toDatabaseId(conversationId) },
+      { _id: toDatabaseId(conversationId), clerkId },
       { 
         $set: { 
           title,
+          titleSource: 'manual',
+          titleGenerated: false,
+          autoTitleEligible: false,
+          titleGenerationStatus: 'cancelled',
           updatedAt: new Date()
         }
       }
@@ -1477,6 +1511,63 @@ app.put('/v1/conversations/:conversationId', async (req, res) => {
       error: 'Failed to update conversation', 
       details: error.message 
     });
+  }
+});
+
+// Explicitly retry/regenerate an automatic title without touching manual titles.
+app.post('/v1/conversations/:conversationId/title/regenerate', async (req, res) => {
+  try {
+    const { conversationId } = req.params;
+    const { clerkId } = req.body;
+    if (!clerkId) return res.status(400).json({ error: 'Clerk ID is required' });
+
+    const db = await connectToDatabase();
+    const conversation = await db.conversations.findOne({ _id: toDatabaseId(conversationId), clerkId });
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
+    if (conversation.titleSource === 'manual') return res.status(409).json({ error: 'Manual conversation titles are preserved' });
+    if (!['default', 'generated'].includes(conversation.titleSource)) {
+      return res.status(409).json({ error: 'This conversation is not eligible for automatic titles' });
+    }
+    if (conversation.titleGenerationStatus === 'pending') {
+      return res.status(409).json({ error: 'Conversation title generation is already in progress' });
+    }
+
+    const firstUserMessage = (conversation.messages || []).find((message) => message.role === 'user');
+    if (!firstUserMessage) return res.status(400).json({ error: 'A first user message is required before generating a title' });
+    const character = await db.characters.findOne({ _id: conversation.characterId, clerkId });
+    if (!character) return res.status(404).json({ error: 'Character not found' });
+    const reset = await db.conversations.updateOne(
+      {
+        _id: toDatabaseId(conversationId),
+        clerkId,
+        titleSource: conversation.titleSource,
+        titleGenerationStatus: conversation.titleGenerationStatus,
+      },
+      {
+        $set: {
+          title: `Chat with ${character.name}`,
+          titleSource: 'default',
+          titleGenerated: false,
+          autoTitleEligible: true,
+          titleGenerationStatus: 'idle',
+          titleGenerationError: null,
+          updatedAt: new Date(),
+        },
+      },
+    );
+    if (!reset || reset.matchedCount !== 1) return res.status(409).json({ error: 'Conversation title changed; please retry' });
+    void scheduleConversationTitleGeneration({
+      repositories: db,
+      conversationId: toDatabaseId(conversationId),
+      clerkId,
+      character,
+      firstUserMessage: firstUserMessage.content,
+      requestId: req.get('X-Request-Id') || `title_retry_${conversationId}`,
+    });
+    return res.status(202).json({ success: true, queued: true, conversationId });
+  } catch (error) {
+    console.error('Conversation title retry error:', error);
+    return res.status(500).json({ error: 'Failed to retry conversation title generation' });
   }
 });
 
@@ -1719,7 +1810,7 @@ app.post('/v1/conversations/:conversationId/messages/:messageId/pin', async (req
     
     // Add message to pinned messages
     await conversationsCollection.updateOne(
-      { _id: toDatabaseId(conversationId) },
+      { _id: toDatabaseId(conversationId), clerkId },
       { 
         $push: { pinnedMessages: messageId },
         $set: { updatedAt: new Date() }

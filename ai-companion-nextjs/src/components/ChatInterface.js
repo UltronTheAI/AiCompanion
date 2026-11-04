@@ -19,7 +19,8 @@ const ChatInterface = ({
   onCreateNewConversation,
   onSwitchConversation,
   onDeleteConversation,
-  onUpdateConversationTitle
+  onUpdateConversationTitle,
+  onConversationTitleUpdated,
 }) => {
   const [messages, setMessages] = useState(conversation?.messages || []);
   const [pinnedMessages, setPinnedMessages] = useState(conversation?.pinnedMessages || []);
@@ -36,6 +37,11 @@ const ChatInterface = ({
   const messagesContainerRef = useRef(null);
   const generationControllerRef = useRef(null);
   const pinnedMessagesRef = useRef(null);
+  const titlePollRef = useRef(null);
+
+  useEffect(() => () => {
+    if (titlePollRef.current) clearTimeout(titlePollRef.current);
+  }, []);
 
   useEffect(() => {
     // Update messages when conversation changes
@@ -123,9 +129,32 @@ const ChatInterface = ({
     setShowScrollToLatest(!nearBottom);
   };
 
+  const watchForGeneratedTitle = () => {
+    if (!onConversationTitleUpdated || !conversation?._id) return;
+    if (titlePollRef.current) clearTimeout(titlePollRef.current);
+    let attempts = 0;
+    const poll = async () => {
+      attempts += 1;
+      try {
+        const response = await api.getUserConversations(clerkId, character._id);
+        const updated = response.conversations?.find((item) => item._id === conversation._id);
+        if (updated) {
+          onConversationTitleUpdated(updated._id, updated.title, updated);
+          if (updated.titleSource === 'generated' || updated.titleSource === 'manual' || updated.titleGenerationStatus === 'failed') return;
+        }
+      } catch (pollError) {
+        console.debug('Conversation title refresh unavailable:', pollError.message);
+      }
+      if (attempts < 12) titlePollRef.current = setTimeout(poll, 700);
+    };
+    void poll();
+  };
+
   const handleSendMessage = async (messageText) => {
     if (!messageText.trim()) return;
     let activeStreamId = null;
+    const shouldWatchTitle = !messages.some((message) => message.role === 'user')
+      && conversation.titleSource === 'default';
     
     try {
       setIsSending(true);
@@ -160,6 +189,7 @@ const ChatInterface = ({
         item.id === tempUserMessage.id ? { ...item, pending: false } :
           item.id === streamId ? response.message : item
       )));
+      if (shouldWatchTitle) watchForGeneratedTitle();
       
     } catch (err) {
       if (err.name === 'AbortError' || generationControllerRef.current?.signal.aborted) {

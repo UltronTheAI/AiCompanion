@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useUser } from '@clerk/nextjs';
 import ChatInterface from '@/components/ChatInterface';
@@ -15,6 +15,7 @@ export default function CharacterChatPage() {
   const [conversations, setConversations] = useState([]);
   const [currentConversation, setCurrentConversation] = useState(null);
   const [error, setError] = useState(null);
+  const manualTitleIdsRef = useRef(new Set());
 
   useEffect(() => {
     if (isLoaded && !isSignedIn) {
@@ -126,6 +127,7 @@ export default function CharacterChatPage() {
   };
 
   const handleUpdateConversationTitle = async (conversationId, title) => {
+    manualTitleIdsRef.current.add(conversationId);
     try {
       await api.updateConversationTitle(conversationId, user.id, title);
       
@@ -143,9 +145,17 @@ export default function CharacterChatPage() {
         setCurrentConversation(prev => ({ ...prev, title }));
       }
     } catch (err) {
+      manualTitleIdsRef.current.delete(conversationId);
       console.error('Error updating conversation title:', err);
       setError('Failed to update conversation title');
     }
+  };
+
+  const handleConversationTitleUpdated = (conversationId, title) => {
+    if (manualTitleIdsRef.current.has(conversationId) || !title) return;
+    setConversations(prev => prev.map(conv => (
+      conv._id === conversationId ? { ...conv, title } : conv
+    )));
   };
 
   if (loading) {
@@ -180,6 +190,7 @@ export default function CharacterChatPage() {
           onSwitchConversation={handleSwitchConversation}
           onDeleteConversation={handleDeleteConversation}
           onUpdateConversationTitle={handleUpdateConversationTitle}
+          onConversationTitleUpdated={handleConversationTitleUpdated}
         />
       )}
     </div>

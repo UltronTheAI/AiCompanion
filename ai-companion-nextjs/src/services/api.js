@@ -574,6 +574,17 @@ const api = {
     }
   },
 
+  regenerateConversationTitle: async (conversationId, clerkId) => {
+    const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}/title/regenerate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clerkId }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Failed to regenerate conversation title');
+    return data;
+  },
+
   /**
    * Deletes a character
    * @param {string} characterId - The character ID

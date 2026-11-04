@@ -148,6 +148,13 @@ and multi-speaker transcripts before SSE tokens or LioranDB writes occur. A
 single corrective retry is allowed; a second violation returns an inference
 error.
 
+New conversations keep their default sidebar title until the first user message
+has been durably saved. A separate, bounded Ollama title request then generates
+one concise title in the background. LioranDB conditionally claims the job and
+conditionally writes the result, so simultaneous requests cannot create duplicate
+jobs and a manual rename always wins. Failed automatic titles remain unchanged;
+the retry endpoint can be used when needed.
+
 Run the backend inference tests without contacting Ollama:
 
 ```bash
@@ -172,6 +179,7 @@ npm test
 - `GET /v1/conversation/:conversationId` - Get a specific conversation
 - `POST /v1/conversations` - Create a new conversation
 - `PUT /v1/conversation/:conversationId/title` - Update a conversation title
+- `POST /v1/conversations/:conversationId/title/regenerate` - Retry or explicitly regenerate an automatic title without overwriting a manual title
 - `DELETE /v1/conversation/:conversationId` - Delete a conversation
 
 #### Messages
