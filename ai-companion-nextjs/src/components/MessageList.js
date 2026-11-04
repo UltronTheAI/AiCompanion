@@ -5,6 +5,8 @@ import { formatDistanceToNow } from 'date-fns';
 import styles from './MessageList.module.css';
 import api from '@/services/api';
 import AudioPlayer from './AudioPlayer';
+import MarkdownContent from './MarkdownContent';
+import { formatAssistantMessage } from './messageFormatting';
 
 const MessageList = ({
   messages,
@@ -106,6 +108,9 @@ const MessageList = ({
     <div className={styles.messageList}>
       {messages.map((message) => {
         const pinned = isPinned(message.id);
+        const displayContent = message.role === 'assistant'
+          ? formatAssistantMessage(message.content, character.name)
+          : message.content;
         return (
           <div 
             key={message.id}
@@ -155,7 +160,9 @@ const MessageList = ({
             ) : (
               <>
                 <div className={styles.messageContent}>
-                  {message.content || (message.streaming ? <span className={styles.typingDots}><i /><i /><i /></span> : null)}
+                  {displayContent ? (
+                    <MarkdownContent content={displayContent} />
+                  ) : (message.streaming ? <span className={styles.typingDots}><i /><i /><i /></span> : null)}
                   {message.streaming && message.content && <span className={styles.streamingCursor} aria-label="Generating" />}
                 </div>
                 

@@ -8,7 +8,8 @@
 .messageAuthor { color: var(--text-secondary); font-size: .7rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .messageTime { color: var(--text-tertiary); font-size: .68rem; white-space: nowrap; }
 .editedTag { margin-left: 5px; color: var(--text-tertiary); font-style: italic; }
-.messageContent { color: var(--text-primary); font-size: .94rem; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.messageContent { color: var(--text-primary); font-size: .94rem; line-height: 1.65; word-break: break-word; }
+.messageContent p { margin: 0; }.messageContent p + p { margin-top: 11px; }.messageContent h1, .messageContent h2, .messageContent h3 { margin: 0 0 8px; color: var(--text-primary); font-size: 1rem; line-height: 1.35; }.messageContent h1 { font-size: 1.12rem; }.messageContent ul, .messageContent ol { margin: 7px 0 0; padding-left: 20px; }.messageContent li + li { margin-top: 4px; }.messageContent blockquote { margin: 8px 0 0; padding-left: 12px; border-left: 2px solid #59626d; color: var(--text-secondary); }.messageContent code { padding: 2px 5px; border-radius: 4px; color: #f0f2f4; background: #252b32; font-size: .88em; }
 .userMessage .messageContent { color: #eef0f3; }
 .typingDots { display: inline-flex; align-items: center; gap: 4px; min-height: 1.4em; }
 .typingDots i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-secondary); animation: dotPulse 1s infinite ease-in-out; }

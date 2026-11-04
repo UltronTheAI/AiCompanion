@@ -5,6 +5,7 @@ import { selectContext, buildConversationSummary } from './contextManager.js';
 import { buildCharacterPrompt } from './promptBuilder.js';
 import { retrieveMemories, saveMemoryCandidates } from './memoryService.js';
 import { limitResponse } from './responseLimit.js';
+import { formatCompanionResponse } from './responseFormatter.js';
 import { ollamaClient } from './ollamaClient.js';
 
 export async function generateCompanionResponse({ repositories, character, conversation, clerkId, userMessage, signal, onToken, opening = false }) {
@@ -39,7 +40,10 @@ export async function generateCompanionResponse({ repositories, character, conve
     }
   }
   if (!result) throw lastMissingModelError || new Error('No Ollama model is configured');
-  const content = limitResponse(result.text || streamed, config.responseCharacterLimit);
+  const content = limitResponse(
+    formatCompanionResponse(result.text || streamed, { characterName: character.name }),
+    config.responseCharacterLimit,
+  );
   if (!content) throw new Error('Ollama returned an empty character response');
 
   const updatedEmotions = applyEmotionDelta(getEmotionalState(character), deriveEmotionDelta(userMessage));
