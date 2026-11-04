@@ -44,8 +44,10 @@ export async function connectDatabase() {
   connectPromise = (async () => {
     const nextClient = new LioranDBClient(connectionUri(), clientOptions());
     try {
+      // The installed official driver exposes connect() as its supported
+      // connection/readiness boundary. It does not expose the older
+      // waitForDataReady() helper.
       await nextClient.connect();
-      await nextClient.waitForDataReady(readPositiveInteger('LIORANDB_CONNECT_TIMEOUT_MS', 5000));
       client = nextClient;
       return client;
     } catch (error) {
