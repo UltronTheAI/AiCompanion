@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node .",
     "dev": "nodemon .",
+    "test": "node --test test/companion.test.js",
     "migrate:mongodb": "node scripts/migrate-mongodb-to-liorandb.js",
     "migrate:mongodb:dry-run": "node scripts/migrate-mongodb-to-liorandb.js --dry-run"
   },

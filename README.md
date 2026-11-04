@@ -117,7 +117,10 @@ the response limit. Responses are capped at 500 Unicode characters by default.
 
 Conversation generation is split into Ollama client, personality, emotional
 state, context selection, prompt construction, memory retrieval, and response
-limit services. Short-term context uses an approximate token budget;
+quality validation, retry handling, and response limit services. Conversations
+use Ollama's role-separated `/api/chat` request with a bounded chronological
+window of `user` and `assistant` turns; the latest user message is included
+exactly once. Short-term context uses an approximate token budget;
 long-term memories are structured LioranDB records scoped by `clerkId` and
 `characterId`. V1 deliberately uses keyword/importance retrieval and no vector
 embeddings. Explicit preferences and “remember that” statements create memory
@@ -133,7 +136,17 @@ Existing message clients keep the JSON response contract. To stream Ollama
 tokens, send `Accept: text/event-stream` or `?stream=true` to the message or
 regenerate endpoint; the server emits `token`, `done`, and `error` events and
 persists the final bounded response. Send an `Idempotency-Key` on retried
-message requests to prevent duplicate user/assistant records.
+message requests to prevent duplicate user/assistant records. Empty, truncated,
+or near-duplicate drafts receive one corrective retry; invalid responses are
+never persisted. Structured generation logs include request ID, model, attempt,
+duration, and Ollama token counts when available.
+
+Run the backend inference tests without contacting Ollama:
+
+```bash
+cd backend
+npm test
+```
 
 ### API Endpoints
 
@@ -205,7 +218,7 @@ The application will be available at `http://localhost:3000`.
 #### Backend Dependencies
 - Express.js - Web server framework
 - LioranDB - Database for storing users, characters, conversations, and messages
-- OpenAI - AI services for character interactions
+- Ollama - local AI inference for character interactions
 - Clerk - Authentication and user management
 
 #### Frontend Dependencies

@@ -3,7 +3,7 @@ function escapeRegExp(value) {
 }
 
 function speakerMatches(text) {
-  return [...String(text).matchAll(/(?:^|\n|\s)([A-Z][A-Za-z0-9 _-]{1,24}):\s*/g)];
+  return [...String(text).matchAll(/(?:^|\n|\s)([A-Z][A-Za-z0-9_-]{1,24}):\s*/g)];
 }
 
 function wrapUnformattedActions(text) {

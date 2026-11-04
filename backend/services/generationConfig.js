@@ -14,13 +14,15 @@ export function getOllamaModels() {
 
 export function getDefaultGenerationConfig() {
   return Object.freeze({
-    temperature: numberFromEnv('OLLAMA_TEMPERATURE', 0.78, { min: 0, max: 2 }),
+    temperature: numberFromEnv('OLLAMA_TEMPERATURE', 0.72, { min: 0, max: 2 }),
     topP: numberFromEnv('OLLAMA_TOP_P', 0.9, { min: 0, max: 1 }),
-    repeatPenalty: numberFromEnv('OLLAMA_REPEAT_PENALTY', 1.12, { min: 0.5, max: 2 }),
+    repeatPenalty: numberFromEnv('OLLAMA_REPEAT_PENALTY', 1.15, { min: 0.5, max: 2 }),
     contextWindow: Math.round(numberFromEnv('OLLAMA_CONTEXT_WINDOW', 2048, { min: 512, max: 32768 })),
-    maxGeneratedTokens: Math.round(numberFromEnv('OLLAMA_MAX_TOKENS', 180, { min: 32, max: 2048 })),
+    maxGeneratedTokens: Math.round(numberFromEnv('OLLAMA_MAX_TOKENS', 220, { min: 32, max: 2048 })),
     responseCharacterLimit: Math.round(numberFromEnv('OLLAMA_RESPONSE_CHAR_LIMIT', 500, { min: 80, max: 500 })),
     timeoutMs: Math.round(numberFromEnv('OLLAMA_TIMEOUT_MS', 120000, { min: 1000, max: 600000 })),
+    maxContextMessages: Math.round(numberFromEnv('OLLAMA_MAX_CONTEXT_MESSAGES', 12, { min: 4, max: 30 })),
+    repetitionSimilarityThreshold: numberFromEnv('OLLAMA_REPETITION_THRESHOLD', 0.86, { min: 0.65, max: 0.99 }),
   });
 }
 
@@ -44,6 +46,8 @@ export function getGenerationConfig(character = {}) {
     maxGeneratedTokens: integer(configured.maxGeneratedTokens ?? configured.maxTokens ?? configured.num_predict, defaults.maxGeneratedTokens, 32, 2048),
     responseCharacterLimit: integer(configured.responseCharacterLimit, defaults.responseCharacterLimit, 80, 500),
     timeoutMs: integer(configured.timeoutMs, defaults.timeoutMs, 1000, 600000),
+    maxContextMessages: integer(configured.maxContextMessages, defaults.maxContextMessages, 4, 30),
+    repetitionSimilarityThreshold: clamp(configured.repetitionSimilarityThreshold, defaults.repetitionSimilarityThreshold, 0.65, 0.99),
   };
 }
 

@@ -1068,6 +1068,7 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
     if (!character) return res.status(404).json({ error: 'Character not found' });
 
     const requestKey = req.get('Idempotency-Key') || clientMessageId;
+    const requestId = req.get('X-Request-Id') || requestKey || undefined;
     const userMessageId = requestKey
       ? deterministicMessageId(`${conversationId}:${clerkId}:${requestKey}`, 'msg')
       : `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -1107,6 +1108,7 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
       userMessage: userMessage.content,
       signal: abortController.signal,
       onToken: streaming ? createTokenSink(res) : undefined,
+      requestId,
     });
     const aiMessage = {
       id: aiMessageId,
@@ -1168,6 +1170,7 @@ app.post('/v1/conversations/:conversationId/regenerate', async (req, res) => {
       userMessage: messagesToKeep[lastUserIndex].content,
       signal: abortController.signal,
       onToken: streaming ? createTokenSink(res) : undefined,
+      requestId: req.get('X-Request-Id') || `regenerate_${conversationId}`,
     });
     const aiMessage = {
       id: deterministicMessageId(`${conversationId}:${messagesToKeep[lastUserIndex].id}:${Date.now()}`, 'msg'),

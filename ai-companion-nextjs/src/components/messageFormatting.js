@@ -18,7 +18,7 @@ export function formatAssistantMessage(content, characterName) {
     value = value.replace(/^User\\s*:\\s*/i, '').trim();
   }
 
-  const nextSpeaker = value.match(/(?:^|\n|\s)([A-Z][A-Za-z0-9 _-]{1,24}):\s*/);
+  const nextSpeaker = value.match(/(?:^|\n|\s)([A-Z][A-Za-z0-9_-]{1,24}):\s*/);
   if (nextSpeaker) value = value.slice(0, nextSpeaker.index).trim();
 
   const actionPattern = /\b(?:smiles?|grins?|laughs?|chuckles?|sighs?|winks?|shrugs?|whispers?|leans?\s+in)(?:\s+[a-z]+(?:'[a-z]+)?(?:,)?){0,3}/gi;
