@@ -241,6 +241,15 @@ app.get('/health', async (_req, res) => {
   }
 });
 
+app.get('/v1/ollama/status', async (req, res) => {
+  try {
+    const models = await ollamaClient.listModels();
+    return res.json({ connected: true, models });
+  } catch (error) {
+    return res.status(503).json({ connected: false, models: [], error: error.message });
+  }
+});
+
 // Verify user endpoint
 app.post('/v1/verify-user', async (req, res) => {
   try {

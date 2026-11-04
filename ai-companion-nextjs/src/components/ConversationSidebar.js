@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { formatDistanceToNow } from 'date-fns';
 import styles from './ConversationSidebar.module.css';
 
@@ -15,6 +16,7 @@ const ConversationSidebar = ({
 }) => {
   const [editingConversationId, setEditingConversationId] = useState(null);
   const [editTitle, setEditTitle] = useState('');
+  const [search, setSearch] = useState('');
   
   const handleCreateNew = () => {
     onCreateNewConversation();
@@ -68,11 +70,18 @@ const ConversationSidebar = ({
       return 'Invalid date';
     }
   };
+
+  const visibleConversations = conversations.filter((conversation) =>
+    conversation.title?.toLowerCase().includes(search.toLowerCase())
+  );
   
   return (
     <div className={styles.sidebarContainer}>
       <div className={styles.sidebarHeader}>
-        <h2 className={styles.sidebarTitle}>Conversations</h2>
+        <div>
+          <span className={styles.sidebarKicker}>Your space</span>
+          <h2 className={styles.sidebarTitle}>Conversations</h2>
+        </div>
         <button 
           className={styles.newChatButton}
           onClick={handleCreateNew}
@@ -80,14 +89,30 @@ const ConversationSidebar = ({
           New Chat
         </button>
       </div>
+
+      <div className={styles.characterRail}>
+        <div className={styles.characterRailAvatar}>
+          {character.avatarUrl ? <img src={character.avatarUrl} alt="" /> : character.name?.charAt(0)}
+        </div>
+        <div className={styles.characterRailInfo}>
+          <span>Currently with</span>
+          <strong>{character.name}</strong>
+        </div>
+        <span className={styles.onlineDot} aria-label="Local companion" />
+      </div>
+
+      <label className={styles.searchBox}>
+        <span aria-hidden="true">⌕</span>
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search conversations" />
+      </label>
       
       <div className={styles.conversationsList}>
-        {conversations.length === 0 ? (
+        {visibleConversations.length === 0 ? (
           <div className={styles.emptyState}>
-            No conversations yet
+            {search ? 'No matching conversations' : 'No conversations yet'}
           </div>
         ) : (
-          conversations.map(conversation => (
+          visibleConversations.map(conversation => (
             <div 
               key={conversation._id}
               className={`${styles.conversationItem} ${conversation._id === currentConversationId ? styles.active : ''}`}
@@ -160,21 +185,12 @@ const ConversationSidebar = ({
       </div>
       
       <div className={styles.sidebarFooter}>
-        <div className={styles.characterInfo}>
-          <div className={styles.characterName}>
-            {character.name}
-          </div>
-          {character.description && (
-            <div className={styles.characterDescription}>
-              {character.description.length > 100 
-                ? `${character.description.substring(0, 100)}...` 
-                : character.description}
-            </div>
-          )}
-        </div>
+        <Link href="/characters" className={styles.footerLink}>← All companions</Link>
+        <Link href="/characters/create" className={styles.footerLink}>＋ New character</Link>
+        <Link href="/profile" className={styles.footerLink}>Settings</Link>
       </div>
     </div>
   );
 };
 
-export default ConversationSidebar; 
+export default ConversationSidebar;

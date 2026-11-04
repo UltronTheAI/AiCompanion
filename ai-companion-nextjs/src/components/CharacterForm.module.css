@@ -30,7 +30,7 @@
 .randomizeButton {
   padding: 8px 16px;
   background-color: var(--primary-color);
-  color: white;
+  color: #101216;
   border: none;
   border-radius: 6px;
   cursor: pointer;
@@ -123,7 +123,7 @@
 .addButton {
   padding: 10px 16px;
   background-color: var(--primary-color);
-  color: white;
+  color: #101216;
   border: none;
   border-radius: 6px;
   cursor: pointer;
@@ -223,7 +223,7 @@
 .submitButton {
   background-color: var(--primary-color);
   border: none;
-  color: white;
+  color: #101216;
 }
 
 .submitButton:hover {
@@ -272,4 +272,59 @@
   border-radius: 6px;
   font-size: 0.9rem;
   margin-top: 8px;
-} 
+}
+
+.fieldHint {
+  margin: -2px 0 2px;
+  color: var(--text-tertiary);
+  font-size: 0.8rem;
+}
+
+.optional {
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.presetGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.presetCard {
+  display: flex;
+  min-height: 76px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 11px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  color: var(--text-secondary);
+  background: var(--background-primary);
+  text-align: left;
+}
+
+.presetCard:hover,
+.presetActive {
+  border-color: #69727d;
+  color: var(--text-primary);
+  background: var(--background-hover);
+}
+
+.presetCard strong {
+  font-size: 0.82rem;
+}
+
+.presetCard span {
+  color: var(--text-tertiary);
+  font-size: 0.7rem;
+  line-height: 1.35;
+}
+
+@media (max-width: 620px) {
+  .presetGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

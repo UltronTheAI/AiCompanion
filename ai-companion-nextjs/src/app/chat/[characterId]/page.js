@@ -150,35 +150,26 @@ export default function CharacterChatPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <div className="spinner-border" role="status">
-            <span className="visually-hidden">Loading...</span>
-          </div>
-          <p className="mt-2">Loading...</p>
-        </div>
+      <div className="pageLoading">
+        <div className="loadingOrb" aria-hidden="true" />
+        <p>Preparing your space…</p>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="container mx-auto px-4 py-8">
-        <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded">
-          <p>{error}</p>
-          <button 
-            onClick={() => router.push('/characters')}
-            className="mt-2 bg-red-500 hover:bg-red-600 text-white px-4 py-2 rounded"
-          >
-            Back to Characters
-          </button>
-        </div>
+      <div className="pageError">
+        <span className="eyebrow">Something went quiet</span>
+        <h1>{error}</h1>
+        <p>We couldn&apos;t open this conversation right now.</p>
+        <button onClick={() => router.push('/characters')}>Back to companions</button>
       </div>
     );
   }
 
   return (
-    <div className="container mx-auto h-screen flex flex-col">
+    <div className="chatPage">
       {character && currentConversation && (
         <ChatInterface
           character={character}
@@ -193,4 +184,4 @@ export default function CharacterChatPage() {
       )}
     </div>
   );
-} 
+}

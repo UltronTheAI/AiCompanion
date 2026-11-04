@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from 'react';
 import styles from './MessageInput.module.css';
 
-const MessageInput = ({ onSendMessage, disabled, isLoading }) => {
+const MessageInput = ({ onSendMessage, onStopGeneration, disabled, isLoading }) => {
   const [message, setMessage] = useState('');
   const textareaRef = useRef(null);
 
@@ -51,17 +51,20 @@ const MessageInput = ({ onSendMessage, disabled, isLoading }) => {
           disabled={disabled}
           rows={1}
         />
-        <button
-          type="submit"
-          className={styles.sendButton}
-          disabled={!message.trim() || disabled}
-        >
-          {isLoading ? (
-            <span className={styles.loadingIndicator}></span>
-          ) : (
-            'Send'
-          )}
-        </button>
+        {isLoading ? (
+          <button type="button" className={styles.stopButton} onClick={onStopGeneration}>
+            <span className={styles.stopIcon} />
+            Stop
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className={styles.sendButton}
+            disabled={!message.trim() || disabled}
+          >
+            Send
+          </button>
+        )}
       </div>
       <div className={styles.inputHint}>
         Press Enter to send, Shift+Enter for new line
@@ -70,4 +73,4 @@ const MessageInput = ({ onSendMessage, disabled, isLoading }) => {
   );
 };
 
-export default MessageInput; 
+export default MessageInput;

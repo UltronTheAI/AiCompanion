@@ -17,6 +17,7 @@ export default function CharactersPage() {
   const [limits, setLimits] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [characterToDelete, setCharacterToDelete] = useState(null);
+  const [search, setSearch] = useState('');
 
   const fetchCharacters = useCallback(async () => {
     try {
@@ -75,6 +76,11 @@ export default function CharactersPage() {
     setCharacterToDelete(null);
   };
 
+  const visibleCharacters = characters.filter((character) => {
+    const query = search.toLowerCase();
+    return !query || character.name?.toLowerCase().includes(query) || character.description?.toLowerCase().includes(query);
+  });
+
   if (!isLoaded || loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -89,9 +95,13 @@ export default function CharactersPage() {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8">
+    <div className={styles.page}>
       <div className={styles.header}>
-        <h1 className="text-2xl font-bold">My AI Characters</h1>
+        <div className={styles.headerCopy}>
+          <span className={styles.eyebrow}>Your collection</span>
+          <h1 className={styles.title}>Meet your companions</h1>
+          <p className={styles.subtitle}>Characters with a point of view, a mood, and room for a story to unfold.</p>
+        </div>
         {limits && (
           <div className={styles.limitsInfo}>
             <span>Characters: {limits.characters.used}/{limits.characters.limit}</span>
@@ -102,20 +112,23 @@ export default function CharactersPage() {
         </Link>
       </div>
 
+      <label className={styles.searchBox}>
+        <span aria-hidden="true">⌕</span>
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search your characters" />
+      </label>
+
       {error && <div className={styles.errorMessage}>{error}</div>}
 
-      {characters.length === 0 ? (
+      {visibleCharacters.length === 0 ? (
         <div className={styles.emptyState}>
           <div className={styles.emptyIcon}>🤖</div>
-          <h2>No characters yet</h2>
-          <p>Create your first AI character to get started</p>
-          <Link href="/characters/create" className={styles.createEmptyButton}>
-            Create Character
-          </Link>
+          <h2>{search ? 'No matches found' : 'No characters yet'}</h2>
+          <p>{search ? 'Try a different name or description.' : 'Create your first character to begin.'}</p>
+          {!search && <Link href="/characters/create" className={styles.createEmptyButton}>Create Character</Link>}
         </div>
       ) : (
         <div className={styles.charactersGrid}>
-          {characters.map(character => (
+          {visibleCharacters.map(character => (
             <div key={character._id} className={styles.characterCard}>
               <div className={styles.characterImage}>
                 {character.avatarUrl ? (
@@ -206,4 +219,4 @@ export default function CharactersPage() {
       )}
     </div>
   );
-} 
+}

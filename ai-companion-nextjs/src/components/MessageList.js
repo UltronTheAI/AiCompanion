@@ -155,7 +155,8 @@ const MessageList = ({
             ) : (
               <>
                 <div className={styles.messageContent}>
-                  {message.content}
+                  {message.content || (message.streaming ? <span className={styles.typingDots}><i /><i /><i /></span> : null)}
+                  {message.streaming && message.content && <span className={styles.streamingCursor} aria-label="Generating" />}
                 </div>
                 
                 {message.role === 'user' && (
@@ -231,4 +232,4 @@ const MessageList = ({
   );
 };
 
-export default MessageList; 
+export default MessageList;

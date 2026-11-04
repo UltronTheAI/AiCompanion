@@ -37,13 +37,7 @@ export default function EditCharacterPage({ params }) {
 
   if (!isLoaded || loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="text-center">
-          <div className="spinner-border" role="status">
-            <span className="visually-hidden">Loading...</span>
-          </div>
-          <p className="mt-2">Loading...</p>
-        </div>
+      <div className="pageLoading"><div className="loadingOrb" aria-hidden="true" /><p>Loading character…</p>
       </div>
     );
   }
@@ -65,8 +59,10 @@ export default function EditCharacterPage({ params }) {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8">
-      <h1 className="text-2xl font-bold mb-6">Edit Character</h1>
+    <div className="formPage">
+      <span className="eyebrow">Character studio</span>
+      <h1 className="formPageTitle">Refine their point of view.</h1>
+      <p className="formPageIntro">Adjust the details that shape how they speak, react, and remember.</p>
       {character && (
         <CharacterForm 
           clerkId={user?.id} 
@@ -76,4 +72,4 @@ export default function EditCharacterPage({ params }) {
       )}
     </div>
   );
-} 
+}

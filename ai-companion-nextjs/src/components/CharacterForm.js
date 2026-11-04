@@ -6,6 +6,15 @@ import api from '@/services/api';
 import styles from './CharacterForm.module.css';
 import Image from 'next/image';
 
+const PERSONALITY_PRESETS = [
+  { id: 'caring', label: 'Caring', description: 'Warm and emotionally attentive' },
+  { id: 'romantic', label: 'Romantic', description: 'Affectionate and sincere' },
+  { id: 'dark', label: 'Mysterious', description: 'Intense and atmospheric' },
+  { id: 'teasing', label: 'Playful', description: 'Confident with a quick wit' },
+  { id: 'shy', label: 'Shy', description: 'Soft, curious, and charming' },
+  { id: 'sarcastic', label: 'Sarcastic', description: 'Dry humor, guarded heart' },
+];
+
 const CharacterForm = ({ clerkId, character, isEditing = false }) => {
   const router = useRouter();
   const [formData, setFormData] = useState({
@@ -13,6 +22,8 @@ const CharacterForm = ({ clerkId, character, isEditing = false }) => {
     age: '',
     description: '',
     interests: [],
+    personalityProfile: 'caring',
+    scenario: '',
     firstMessageType: 'none',
     firstMessageText: ''
   });
@@ -31,6 +42,8 @@ const CharacterForm = ({ clerkId, character, isEditing = false }) => {
         age: character.age || '',
         description: character.description || '',
         interests: character.interests || [],
+        personalityProfile: character.personality?.profile || 'caring',
+        scenario: character.scenario || character.personality?.scenario || '',
         firstMessageType: character.firstMessage?.type || 'none',
         firstMessageText: character.firstMessage?.text || ''
       });
@@ -183,6 +196,8 @@ const CharacterForm = ({ clerkId, character, isEditing = false }) => {
           age: formData.age ? parseInt(formData.age) : null,
           description: formData.description,
           interests: formData.interests,
+          personality: { profile: formData.personalityProfile },
+          scenario: formData.scenario,
           firstMessageType: formData.firstMessageType,
           firstMessageText: formData.firstMessageText,
           // Include the external avatar URL if using one
@@ -223,6 +238,8 @@ const CharacterForm = ({ clerkId, character, isEditing = false }) => {
           age: formData.age ? parseInt(formData.age) : null,
           description: formData.description,
           interests: formData.interests,
+          personality: { profile: formData.personalityProfile },
+          scenario: formData.scenario,
           firstMessageType: formData.firstMessageType,
           firstMessageText: formData.firstMessageText,
           // Include the external avatar URL if using one
@@ -379,6 +396,39 @@ const CharacterForm = ({ clerkId, character, isEditing = false }) => {
           <div className={styles.charCount}>
             {formData.description.length}/1000 characters
           </div>
+        </div>
+
+        <div className={styles.formGroup}>
+          <label className={styles.label}>Personality</label>
+          <p className={styles.fieldHint}>Choose a starting point. Their voice can evolve in conversation.</p>
+          <div className={styles.presetGrid}>
+            {PERSONALITY_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`${styles.presetCard} ${formData.personalityProfile === preset.id ? styles.presetActive : ''}`}
+                onClick={() => setFormData(prev => ({ ...prev, personalityProfile: preset.id }))}
+              >
+                <strong>{preset.label}</strong>
+                <span>{preset.description}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={styles.formGroup}>
+          <label htmlFor="scenario" className={styles.label}>Roleplay scenario <span className={styles.optional}>(optional)</span></label>
+          <textarea
+            id="scenario"
+            name="scenario"
+            value={formData.scenario}
+            onChange={handleChange}
+            className={styles.textarea}
+            placeholder="A late-night train ride, a shared studio, a secret garden…"
+            maxLength={1000}
+            rows={3}
+          />
+          <div className={styles.charCount}>{formData.scenario.length}/1000 characters</div>
         </div>
         
         <div className={styles.formGroup}>
@@ -556,4 +606,4 @@ const CharacterForm = ({ clerkId, character, isEditing = false }) => {
   );
 };
 
-export default CharacterForm; 
+export default CharacterForm;

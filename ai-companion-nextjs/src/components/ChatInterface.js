@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useRef, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import api from '@/services/api';
 import styles from './ChatInterface.module.css';
@@ -10,7 +9,7 @@ import MessageList from './MessageList';
 import MessageInput from './MessageInput';
 import PinnedMessages from './PinnedMessages';
 import CharacterEmotions from './CharacterEmotions';
-import { isValidObjectId, hasValidObjectId } from '@/utils/validation';
+import { hasValidObjectId } from '@/utils/validation';
 
 const ChatInterface = ({
   character,
@@ -22,7 +21,6 @@ const ChatInterface = ({
   onDeleteConversation,
   onUpdateConversationTitle
 }) => {
-  const router = useRouter();
   const [messages, setMessages] = useState(conversation?.messages || []);
   const [pinnedMessages, setPinnedMessages] = useState(conversation?.pinnedMessages || []);
   const [isSending, setIsSending] = useState(false);
@@ -30,7 +28,13 @@ const ChatInterface = ({
   const [error, setError] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
-  const messagesEndRef = useRef(null);
+  const [showScrollToLatest, setShowScrollToLatest] = useState(false);
+  const [isNearBottom, setIsNearBottom] = useState(true);
+  const [ollamaModels, setOllamaModels] = useState([]);
+  const [ollamaConnected, setOllamaConnected] = useState(null);
+  const [selectedModel, setSelectedModel] = useState(character.generation?.model || 'llama3.2:1b');
+  const messagesContainerRef = useRef(null);
+  const generationControllerRef = useRef(null);
   const pinnedMessagesRef = useRef(null);
 
   useEffect(() => {
@@ -44,9 +48,8 @@ const ChatInterface = ({
   }, [conversation]);
 
   useEffect(() => {
-    // Scroll to bottom when messages change
-    scrollToBottom();
-  }, [messages]);
+    if (isNearBottom) scrollToBottom(false);
+  }, [messages, isNearBottom]);
 
   useEffect(() => {
     // Fetch pinned messages on component mount and when conversation changes
@@ -54,6 +57,17 @@ const ChatInterface = ({
       fetchPinnedMessages();
     }
   }, [conversation?._id]);
+
+  useEffect(() => {
+    setSelectedModel(character.generation?.model || 'llama3.2:1b');
+    api.getOllamaStatus().then((status) => {
+      setOllamaConnected(Boolean(status.connected));
+      setOllamaModels(status.models || []);
+    }).catch(() => {
+      setOllamaConnected(false);
+      setOllamaModels([]);
+    });
+  }, [character._id, character.generation?.model]);
 
   const fetchPinnedMessages = async () => {
     try {
@@ -93,12 +107,25 @@ const ChatInterface = ({
     }
   };
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const scrollToBottom = (smooth = true) => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    container.scrollTo({ top: container.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    setShowScrollToLatest(false);
+    setIsNearBottom(true);
+  };
+
+  const handleMessagesScroll = () => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+    setIsNearBottom(nearBottom);
+    setShowScrollToLatest(!nearBottom);
   };
 
   const handleSendMessage = async (messageText) => {
     if (!messageText.trim()) return;
+    let activeStreamId = null;
     
     try {
       setIsSending(true);
@@ -115,30 +142,44 @@ const ChatInterface = ({
       
       setMessages(prev => [...prev, tempUserMessage]);
       
-      // Send message to API
-      const response = await api.sendMessage(conversation._id, clerkId, messageText);
-      
-      // Update UI with AI response
-      setMessages(prev => [
-        ...prev.filter(msg => msg.id !== tempUserMessage.id), // Remove temp message
-        { // Add actual user message
-          id: `msg_${Date.now()}_user`,
-          role: 'user',
-          content: messageText,
-          timestamp: new Date()
-        },
-        response.message // Add AI response
-      ]);
+      const streamId = `stream_${Date.now()}`;
+      activeStreamId = streamId;
+      const controller = new AbortController();
+      generationControllerRef.current = controller;
+      setMessages(prev => [...prev, { id: streamId, role: 'assistant', content: '', timestamp: new Date(), streaming: true }]);
+
+      const response = await api.streamMessage(conversation._id, clerkId, messageText, {
+        signal: controller.signal,
+        onToken: (token) => setMessages(prev => prev.map(item => (
+          item.id === streamId ? { ...item, content: `${item.content}${token}` } : item
+        )))
+      });
+
+      if (!response?.message) throw new Error('The companion returned no message');
+      setMessages(prev => prev.map(item => (
+        item.id === tempUserMessage.id ? { ...item, pending: false } :
+          item.id === streamId ? response.message : item
+      )));
       
     } catch (err) {
+      if (err.name === 'AbortError' || generationControllerRef.current?.signal.aborted) {
+        setMessages(prev => prev.filter(item => item.id !== tempUserMessage.id && item.id !== activeStreamId));
+        return;
+      }
       console.error('Error sending message:', err);
-      setError('Failed to send message. Please try again.');
+      setError(err.message || 'Failed to send message. Please try again.');
       
       // Remove pending message on error
-      setMessages(prev => prev.filter(msg => !msg.pending));
+      setMessages(prev => prev.filter(msg => !msg.pending && msg.id !== activeStreamId));
     } finally {
+      generationControllerRef.current = null;
       setIsSending(false);
     }
+  };
+
+  const handleStopGeneration = () => {
+    generationControllerRef.current?.abort();
+    setIsSending(false);
   };
 
   const handleRegenerateResponse = async () => {
@@ -335,6 +376,21 @@ const ChatInterface = ({
     // You could update the character state here if needed
   };
 
+  const emotionEntries = Object.entries(character.personality?.emotions || {});
+  const mood = emotionEntries.sort(([, left], [, right]) => right - left)[0]?.[0] || 'steady';
+  const traits = character.personality?.traits || [];
+  const scenario = character.scenario || character.personality?.scenario;
+
+  const handleModelChange = async (event) => {
+    const model = event.target.value;
+    setSelectedModel(model);
+    try {
+      await api.updateCharacter(character._id, clerkId, { name: character.name, generation: { ...(character.generation || {}), model } });
+    } catch (err) {
+      setError('Model preference could not be saved.');
+    }
+  };
+
   return (
     <div className={styles.chatContainer}>
       <div className={`${styles.sidebar} ${sidebarOpen ? styles.open : styles.closed}`}>
@@ -416,7 +472,7 @@ const ChatInterface = ({
           </div>
         )}
         
-        <div className={styles.chatMessages}>
+        <div ref={messagesContainerRef} className={styles.chatMessages} onScroll={handleMessagesScroll}>
           {messages.length === 0 ? (
             <div className={styles.emptyChat}>
               <div className={styles.emptyChatIcon}>💬</div>
@@ -435,7 +491,11 @@ const ChatInterface = ({
               pinnedMessages={pinnedMessages}
             />
           )}
-          <div ref={messagesEndRef} />
+          {showScrollToLatest && (
+            <button className={styles.jumpToLatest} onClick={() => scrollToBottom()}>
+              ↓ <span>Jump to latest</span>
+            </button>
+          )}
         </div>
         
         {error && (
@@ -447,13 +507,41 @@ const ChatInterface = ({
         <div className={styles.chatInputContainer}>
           <MessageInput 
             onSendMessage={handleSendMessage}
-            disabled={isSending || isRegenerating}
+            onStopGeneration={handleStopGeneration}
+            disabled={isRegenerating}
             isLoading={isSending}
           />
         </div>
       </div>
+
+      <aside className={styles.infoPanel} aria-label={`${character.name} details`}>
+        <div className={styles.infoPanelHeader}>
+          <span className={styles.eyebrow}>Companion profile</span>
+          <span className={styles.localBadge}><span /> Local</span>
+        </div>
+        <div className={styles.infoAvatarWrap}>
+          {character.avatarUrl ? <img src={character.avatarUrl} alt="" className={styles.infoAvatar} /> : <div className={styles.infoAvatarFallback}>{character.name?.charAt(0)}</div>}
+        </div>
+        <h3 className={styles.infoName}>{character.name}</h3>
+        <p className={styles.infoDescription}>{character.description || 'A character with a story still unfolding.'}</p>
+        <div className={styles.infoDivider} />
+        <div className={styles.infoRow}><span>Mood</span><strong>{mood}</strong></div>
+        <div className={styles.infoRow}><span>Ollama</span><strong className={ollamaConnected ? styles.connectionGood : styles.connectionMuted}>{ollamaConnected === null ? 'Checking…' : ollamaConnected ? 'Connected' : 'Offline'}</strong></div>
+        <label className={styles.modelLabel} htmlFor="model-select">Model</label>
+        <select id="model-select" className={styles.modelSelect} value={selectedModel} onChange={handleModelChange}>
+          {[selectedModel, ...ollamaModels.filter(model => model !== selectedModel)].map(model => <option key={model} value={model}>{model}</option>)}
+        </select>
+        <div className={styles.infoRow}><span>Response</span><strong>{character.generation?.responseCharacterLimit || 500} chars</strong></div>
+        <div className={styles.infoDivider} />
+        <span className={styles.eyebrow}>Personality</span>
+        <div className={styles.traitList}>
+          {(traits.length ? traits : ['Distinctive', 'Emotionally expressive']).slice(0, 5).map(trait => <span key={trait}>{trait}</span>)}
+        </div>
+        {scenario && <><div className={styles.infoDivider} /><span className={styles.eyebrow}>Current scenario</span><p className={styles.scenarioText}>{scenario}</p></>}
+        <button className={styles.detailsButton} onClick={toggleSettings}>{showSettings ? 'Close details' : 'Open details'}</button>
+      </aside>
     </div>
   );
 };
 
-export default ChatInterface; 
+export default ChatInterface;

@@ -199,6 +199,13 @@ const api = {
     }
   },
 
+  getOllamaStatus: async () => {
+    const response = await authenticatedFetch(`${API_BASE_URL}/v1/ollama/status`);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Ollama is unavailable');
+    return data;
+  },
+
   /**
    * Creates a new conversation with a character
    * @param {string} clerkId - The Clerk user ID
@@ -311,6 +318,74 @@ const api = {
       console.error('Error sending message:', error);
       throw error;
     }
+  },
+
+  /**
+   * Streams a companion response as server-sent events while preserving the
+   * normal sendMessage JSON endpoint for existing consumers.
+   */
+  streamMessage: async (conversationId, clerkId, message, { signal, onToken } = {}) => {
+    const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'Idempotency-Key': `web_${conversationId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      },
+      body: JSON.stringify({ clerkId, message }),
+      signal,
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.error || 'Failed to stream message');
+    }
+
+    if (!response.body) throw new Error('Streaming is unavailable in this browser');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let eventName = 'message';
+    let eventData = [];
+    let completion = null;
+
+    const dispatch = () => {
+      if (!eventData.length) return;
+      const raw = eventData.join('\n');
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = raw;
+      }
+      if (eventName === 'token') onToken?.(data);
+      if (eventName === 'done') completion = data;
+      if (eventName === 'error') throw new Error(data?.error || 'Companion generation failed');
+      eventName = 'message';
+      eventData = [];
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        if (line === '') {
+          dispatch();
+        } else if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          eventData.push(line.slice(5).trim());
+        }
+      }
+      if (done) {
+        if (buffer.trim()) eventData.push(buffer.trim());
+        dispatch();
+        break;
+      }
+    }
+    return completion;
   },
 
   /**
