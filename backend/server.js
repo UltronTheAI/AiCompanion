@@ -893,6 +893,7 @@ app.post('/v1/conversations', async (req, res) => {
           character,
           conversation: newConversation,
           clerkId,
+          userName: existingUser.displayName || existingUser.name || 'the user',
           opening: true,
         });
         
@@ -1066,6 +1067,7 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
     if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
     const character = await db.characters.findOne({ _id: conversation.characterId, clerkId });
     if (!character) return res.status(404).json({ error: 'Character not found' });
+    const user = await db.users.findOne({ clerkId });
 
     const requestKey = req.get('Idempotency-Key') || clientMessageId;
     const requestId = req.get('X-Request-Id') || requestKey || undefined;
@@ -1108,6 +1110,7 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
       userMessage: userMessage.content,
       signal: abortController.signal,
       onToken: streaming ? createTokenSink(res) : undefined,
+      userName: user?.displayName || user?.name || 'the user',
       requestId,
     });
     const aiMessage = {
@@ -1157,6 +1160,7 @@ app.post('/v1/conversations/:conversationId/regenerate', async (req, res) => {
     if (lastUserIndex < 0) return res.status(400).json({ error: 'No user message found to respond to' });
     const character = await db.characters.findOne({ _id: conversation.characterId, clerkId });
     if (!character) return res.status(404).json({ error: 'Character not found' });
+    const user = await db.users.findOne({ clerkId });
     const messagesToKeep = messages.slice(0, lastUserIndex + 1);
     await db.conversations.updateOne(
       { _id: toDatabaseId(conversationId), clerkId },
@@ -1170,6 +1174,7 @@ app.post('/v1/conversations/:conversationId/regenerate', async (req, res) => {
       userMessage: messagesToKeep[lastUserIndex].content,
       signal: abortController.signal,
       onToken: streaming ? createTokenSink(res) : undefined,
+      userName: user?.displayName || user?.name || 'the user',
       requestId: req.get('X-Request-Id') || `regenerate_${conversationId}`,
     });
     const aiMessage = {

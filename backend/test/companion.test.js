@@ -4,6 +4,8 @@ import { OllamaClient } from '../services/ollamaClient.js';
 import { selectContext, toOllamaMessages } from '../services/contextManager.js';
 import { generateCompanionResponse } from '../services/companionService.js';
 import { formatCompanionResponse } from '../services/responseFormatter.js';
+import { validateCharacterOwnership } from '../services/roleOwnership.js';
+import { buildCharacterSystemPrompt } from '../services/promptBuilder.js';
 
 const character = {
   _id: 'character_1',
@@ -55,6 +57,34 @@ test('formatter removes transcript labels and preserves readable roleplay action
     { characterName: 'Priya' },
   );
   assert.equal(formatted, '*smiles sweetly, playfully*\n\nI\'ve been waiting for you.\n\n*laughs softly*\n\nAnyway, choose your color.');
+});
+
+test('system prompt declares explicit role ownership without a two-speaker example', () => {
+  const prompt = buildCharacterSystemPrompt({
+    character,
+    userName: 'Ravi',
+    context: { memories: [], summary: '' },
+  });
+  assert.match(prompt, /ROLE OWNERSHIP/);
+  assert.match(prompt, /The human user is Ravi/);
+  assert.match(prompt, /Never narrate Ravi's actions, feelings, thoughts, or decisions/);
+  assert.doesNotMatch(prompt, /Ravi:\s*Priya:/);
+});
+
+test('role validator allows character mentions but rejects user turns and actions', () => {
+  const valid = [
+    '*Priya smiles at Ravi* You are impossible sometimes.',
+    '*Priya pulls away slightly* Ravi, please slow down.',
+    'You are trouble, Ravi. **Ask nicely.**',
+  ];
+  const invalid = [
+    'Ravi: I am sorry, Priya.',
+    '*Ravi steps back, clearly uncomfortable*\nYou are right.',
+    '*You step back and apologize*',
+    'Priya: That is enough. Ravi: I understand.',
+  ];
+  for (const response of valid) assert.equal(validateCharacterOwnership(response, { characterName: 'Priya', userName: 'Ravi' }).valid, true);
+  for (const response of invalid) assert.equal(validateCharacterOwnership(response, { characterName: 'Priya', userName: 'Ravi' }).valid, false);
 });
 
 test('chat client parses Ollama chat content and generation statistics', async () => {
@@ -143,6 +173,73 @@ test('two invalid outputs fail without producing a persistable response', async 
     (error) => error.code === 'COMPANION_INVALID_RESPONSE',
   );
   assert.equal(characterUpdates, 0);
+});
+
+test('invalid user-authored output is never emitted or persisted before a successful retry', async () => {
+  const calls = [];
+  const emitted = [];
+  let characterUpdates = 0;
+  const repos = repositories();
+  repos.characters.updateOne = async () => { characterUpdates += 1; };
+  const fakeOllama = {
+    chat: async (request) => {
+      calls.push(request);
+      assert.equal(request.onToken, undefined);
+      return result(calls.length === 1 ? '*Ravi steps back, uncomfortable*\nYou are right.' : '*Priya raises an eyebrow* Ravi, that was bold.');
+    },
+  };
+  const response = await generateCompanionResponse({
+    repositories: repos,
+    character,
+    userName: 'Ravi',
+    conversation: conversation([{ id: 'u1', role: 'user', content: 'I kissed you.' }]),
+    clerkId: 'user_1',
+    userMessage: 'I kissed you.',
+    requestId: 'test-role-retry',
+    ollama: fakeOllama,
+    onToken: (token) => emitted.push(token),
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(response.content, '*Priya raises an eyebrow*\n\nRavi, that was bold.');
+  assert.equal(emitted.join(''), response.content);
+  assert.equal(characterUpdates, 1);
+});
+
+test('role-ownership retry failure returns an error and emits nothing', async () => {
+  const emitted = [];
+  let characterUpdates = 0;
+  const repos = repositories();
+  repos.characters.updateOne = async () => { characterUpdates += 1; };
+  await assert.rejects(
+    generateCompanionResponse({
+      repositories: repos,
+      character,
+      userName: 'Ravi',
+      conversation: conversation([{ id: 'u1', role: 'user', content: 'I kissed you.' }]),
+      clerkId: 'user_1',
+      userMessage: 'I kissed you.',
+      requestId: 'test-role-failure',
+      ollama: { chat: async () => result('*Ravi kisses Priya back*\nI love you too.') },
+      onToken: (token) => emitted.push(token),
+    }),
+    (error) => error.code === 'COMPANION_ROLE_VIOLATION',
+  );
+  assert.equal(emitted.join(''), '');
+  assert.equal(characterUpdates, 0);
+});
+
+test('one hundred representative character-owned responses pass conservative validation', () => {
+  const responses = Array.from({ length: 100 }, (_, index) => {
+    const variants = [
+      `*Priya smiles at Ravi* That was bold of you, troublemaker ${index}.`,
+      `Ravi, I understand why you asked. **Let me decide what feels right.**`,
+      '*Priya folds her arms with a teasing smile* Try asking nicely.',
+      '*Priya takes a breath* I care about this conversation, but I need a slower pace.',
+    ];
+    return variants[index % variants.length];
+  });
+  const failures = responses.filter((response) => !validateCharacterOwnership(response, { characterName: 'Priya', userName: 'Ravi' }).valid);
+  assert.deepEqual(failures, []);
 });
 
 test('scenario turns use the latest message and keep character context stable', async () => {

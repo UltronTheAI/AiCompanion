@@ -7,11 +7,16 @@ import { retrieveMemories, saveMemoryCandidates } from './memoryService.js';
 import { limitResponse } from './responseLimit.js';
 import { formatCompanionResponse } from './responseFormatter.js';
 import { isNearDuplicate, isValidResponse, recentAssistantResponses } from './responseQuality.js';
+import { validateCharacterOwnership } from './roleOwnership.js';
 import { ollamaClient } from './ollamaClient.js';
 
 function createQualityError(reason) {
   const error = new Error(`Ollama returned an unusable character response after one retry: ${reason}`);
-  error.code = reason === 'repetition' ? 'COMPANION_REPETITION' : 'COMPANION_INVALID_RESPONSE';
+  error.code = reason === 'repetition'
+    ? 'COMPANION_REPETITION'
+    : reason === 'role_ownership'
+      ? 'COMPANION_ROLE_VIOLATION'
+      : 'COMPANION_INVALID_RESPONSE';
   error.status = 502;
   return error;
 }
@@ -22,6 +27,9 @@ function retryInstruction(reason) {
   }
   if (reason === 'truncated') {
     return 'The previous draft stopped prematurely. Give a complete, concise response within the character limit. Do not continue a sentence beyond the limit.';
+  }
+  if (reason === 'role_ownership') {
+    return 'The previous draft controlled the human user or generated another speaker. Rewrite it from scratch using only the assigned character. You may acknowledge what the user explicitly said, but do not invent or write any user dialogue, action, thought, feeling, or decision.';
   }
   return 'The previous draft was empty or unusable. Return one relevant, non-empty character response to the latest user message now.';
 }
@@ -46,10 +54,10 @@ function logGeneration({ requestId, model, attempt, durationMs, result, outcome,
   }));
 }
 
-function buildChatRequest({ character, context, userMessage, opening, correction }) {
+function buildChatRequest({ character, context, userMessage, opening, correction, userName }) {
   const messages = [{
     role: 'system',
-    content: buildCharacterSystemPrompt({ character, context, opening, correction }),
+    content: buildCharacterSystemPrompt({ character, context, opening, correction, userName }),
   }, ...toOllamaMessages(context, userMessage, { opening })];
   if (opening && messages.length === 1) {
     messages.push({ role: 'user', content: 'Begin the conversation naturally now.' });
@@ -66,6 +74,7 @@ export async function generateCompanionResponse({
   signal,
   onToken,
   opening = false,
+  userName = 'the user',
   requestId = `req_${crypto.randomUUID()}`,
   ollama = ollamaClient,
 }) {
@@ -94,7 +103,7 @@ export async function generateCompanionResponse({
         budget: compactContext ? Math.max(360, Math.floor(baseContextBudget * 0.58)) : baseContextBudget,
         maxMessages: compactContext ? Math.max(4, Math.floor(config.maxContextMessages * 0.65)) : config.maxContextMessages,
       });
-      const requestMessages = buildChatRequest({ character, context, userMessage, opening, correction });
+      const requestMessages = buildChatRequest({ character, context, userMessage, opening, correction, userName });
       const modelCharacter = { ...character, generation: { ...(character.generation || {}), model } };
       const attemptStartedAt = Date.now();
       let result;
@@ -117,10 +126,13 @@ export async function generateCompanionResponse({
 
       const formatted = formatCompanionResponse(result.text, { characterName: character.name });
       const content = limitResponse(formatted, config.responseCharacterLimit);
+      const rawOwnership = validateCharacterOwnership(result.text, { characterName: character.name, userName });
+      const formattedOwnership = validateCharacterOwnership(content, { characterName: character.name, userName });
       const truncated = result.doneReason === 'length' && !/[.!?…*]$/u.test(content.trim());
       const duplicate = isNearDuplicate(content, previousAssistantResponses, config.repetitionSimilarityThreshold);
       const valid = isValidResponse(content);
-      const reason = !valid ? 'empty' : duplicate ? 'repetition' : truncated ? 'truncated' : null;
+      const roleViolation = !rawOwnership.valid || !formattedOwnership.valid;
+      const reason = roleViolation ? 'role_ownership' : !valid ? 'empty' : duplicate ? 'repetition' : truncated ? 'truncated' : null;
       logGeneration({
         requestId,
         model,
@@ -131,7 +143,7 @@ export async function generateCompanionResponse({
         reason,
       });
 
-      if (valid && !duplicate && !truncated) {
+      if (valid && !duplicate && !truncated && !roleViolation) {
         emitFinalResponse(onToken, content);
         const updatedEmotions = applyEmotionDelta(getEmotionalState(character), deriveEmotionDelta(userMessage));
         await repositories.characters.updateOne(

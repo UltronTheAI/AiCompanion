@@ -141,6 +141,13 @@ or near-duplicate drafts receive one corrective retry; invalid responses are
 never persisted. Structured generation logs include request ID, model, attempt,
 duration, and Ollama token counts when available.
 
+Role ownership is enforced using the signed-in user's stored display name and
+the character name. The system prompt assigns generation to the character only,
+and a conservative validator rejects user speaker labels, user-authored actions,
+and multi-speaker transcripts before SSE tokens or LioranDB writes occur. A
+single corrective retry is allowed; a second violation returns an inference
+error.
+
 Run the backend inference tests without contacting Ollama:
 
 ```bash
