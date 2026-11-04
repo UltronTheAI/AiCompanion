@@ -42,11 +42,16 @@ npm install
 Create a `.env` file in the backend directory with the following variables:
 
 ```
-PORT=3001
-MONGODB_URI=your_mongodb_connection_string
-OPENAI_API_KEY=your_openai_api_key
+PORT=5000
+LIORANDB_URI=liorandb://username:password@127.0.0.1:27018/AiCompanion
+LIORANDB_DATABASE=AiCompanion
+LIORANDB_TRANSPORT=grpc
 CLERK_SECRET_KEY=your_clerk_secret_key
 ```
+
+See [`backend/.env.example`](backend/.env.example) for the complete runtime and
+migration configuration. LioranDB credentials are backend-only and must never be
+placed in the Next.js environment.
 
 ### Running the Backend
 
@@ -54,6 +59,42 @@ CLERK_SECRET_KEY=your_clerk_secret_key
 cd backend
 node server.js
 ```
+
+The backend reuses one authenticated LioranDB client per process, creates indexes
+for the observed ownership and updated-time queries, exposes `GET /health`, and
+closes the client during SIGINT/SIGTERM shutdown. MongoDB is not used by the
+runtime server after cutover.
+
+### MongoDB to LioranDB migration
+
+The migration utility is repeatable and conservative: it preserves source data,
+converts MongoDB ObjectIds and dates to JSON-compatible values, validates user →
+character → conversation relationships, writes bounded NDJSON export batches,
+uses deterministic `_id` values plus idempotent upserts, checkpoints progress, and
+verifies counts and representative hashes.
+
+Keep both connection variables available until the cutover is verified:
+
+```bash
+cd backend
+npm run migrate:mongodb:dry-run
+npm run migrate:mongodb
+```
+
+Useful overrides are `--batch-size=250`, `--collections=users,characters,conversations`,
+`--checkpoint=.migration/checkpoint.json`, `--export-dir=.migration/export-run`,
+and `--reset-checkpoint`. Run during a maintenance window or with a tested
+change-capture/dual-write strategy; offset-based checkpoints do not provide
+zero-downtime synchronization. The source MongoDB database is never deleted or
+modified. For rollback, stop writes, redeploy the previous MongoDB repository
+version using the retained `MONGODB_URI`, and reconcile any LioranDB-only writes
+from the export/checkpoint manifest before resuming traffic.
+
+The public LioranDB driver does not provide MongoDB transactions, sessions,
+change streams, `bulkWrite`, `replaceOne`, TTL indexes, BSON `ObjectId`, or BSON
+`Date` values. Message records remain embedded in conversation documents, as in
+the existing application; message mutations use the application message
+repository and LioranDB `$push`/`$set` updates.
 
 ### API Endpoints
 
@@ -124,7 +165,7 @@ The application will be available at `http://localhost:3000`.
 
 #### Backend Dependencies
 - Express.js - Web server framework
-- MongoDB - Database for storing characters and conversations
+- LioranDB - Database for storing users, characters, conversations, and messages
 - OpenAI - AI services for character interactions
 - Clerk - Authentication and user management
 

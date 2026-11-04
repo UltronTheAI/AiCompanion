@@ -1,7 +1,6 @@
 import express from "express";
 const app = express();
 import { clerkMiddleware } from '@clerk/express'
-import { MongoClient, ServerApiVersion, ObjectId } from 'mongodb';
 import { v2 as cloudinary } from 'cloudinary';
 import { GoogleGenAI } from "@google/genai";
 import wav from 'wav';
@@ -10,6 +9,9 @@ import fs from 'fs';
 import path from 'path';
 import cors from 'cors';
 import { fileURLToPath } from 'url';
+import { connectDatabase, closeDatabase, healthCheck } from './db/connection.js';
+import { isValidDocumentId, toDatabaseId } from './db/values.js';
+import { ensureIndexes, getRepositories } from './repositories/index.js';
 
 // Get the directory name using ES module pattern
 const __filename = fileURLToPath(import.meta.url);
@@ -21,6 +23,25 @@ dotenv.config();
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(cors());
+app.use(clerkMiddleware());
+
+function enforceClerkOwnership(req, res, next) {
+  const claimedClerkId = req.body?.clerkId || req.params?.clerkId || req.query?.clerkId;
+  if (!claimedClerkId) {
+    return next();
+  }
+
+  const authenticatedClerkId = req.auth?.userId;
+  if (!authenticatedClerkId) {
+    return res.status(401).json({ error: 'Authentication is required' });
+  }
+  if (authenticatedClerkId !== claimedClerkId) {
+    return res.status(403).json({ error: 'You do not have access to this resource' });
+  }
+  return next();
+}
+
+app.use('/v1', enforceClerkOwnership);
 const ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY });
 
 // Import Type for schema definitions
@@ -216,7 +237,7 @@ app.get('/v1/sentences', async (req, res) => {
     
     // Call Gemini API with structured response
     const response = await ai.models.generateContent({
-      model: "gemini-1.5-flash",
+      model: "gemini-2.5-flash-lite",
       contents: prompt,
       config: {
         responseMimeType: "application/json",
@@ -347,24 +368,18 @@ cloudinary.config({
     api_secret: process.env.CLOUDINARY_API_SECRET
 });
 
-// Create a MongoClient with a MongoClientOptions object to set the Stable API version
-// Using properly encoded connection string to handle special characters
-const client = new MongoClient(process.env.MONGO_URI, {
-    serverApi: {
-      version: ServerApiVersion.v1,
-      strict: true,
-      deprecationErrors: true,
-    }
-});
-
-// Database connection function
 async function connectToDatabase() {
-  if (!client.topology || !client.topology.isConnected()) {
-    await client.connect();
-    console.log("Connected to MongoDB");
-  }
-  return client.db("AiCompanion");
+  await connectDatabase();
+  return getRepositories();
 }
+
+app.get('/health', async (_req, res) => {
+  try {
+    return res.status(200).json(await healthCheck());
+  } catch (error) {
+    return res.status(503).json({ connected: false, error: error.message });
+  }
+});
 
 // Verify user endpoint
 app.post('/v1/verify-user', async (req, res) => {
@@ -455,21 +470,10 @@ app.post('/v1/verify-user', async (req, res) => {
   }
 });
 
-async function run() {
-    try {
-      // Connect the client to the server	(optional starting in v4.7)
-      await client.connect();
-      // Send a ping to confirm a successful connection
-      await client.db("AiCompanion").command({ ping: 1 });
-      console.log("Pinged your deployment. You successfully connected to MongoDB!");
-    } finally {
-      // Ensures that the client will close when you finish/error
-      await client.close();
-    }
-}
-run().catch(console.dir);
-
-app.use(clerkMiddleware())
+connectDatabase()
+  .then(ensureIndexes)
+  .then(() => console.log('Connected to LioranDB and ensured application indexes'))
+  .catch((error) => console.error('LioranDB startup error:', error.message));
 
 // Update user profile endpoint
 app.put('/v1/users/:clerkId', async (req, res) => {
@@ -740,7 +744,7 @@ app.post('/v1/character/:characterId/image', async (req, res) => {
     
     // Check if character exists and belongs to the user
     const existingCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId),
+      _id: toDatabaseId(characterId),
       clerkId
     });
     
@@ -769,7 +773,7 @@ app.post('/v1/character/:characterId/image', async (req, res) => {
     
     // Update character with new avatar URL
     const updateResult = await charactersCollection.updateOne(
-      { _id: new ObjectId(characterId) },
+      { _id: toDatabaseId(characterId) },
       { 
         $set: { 
           avatarUrl: uploadResult.secure_url,
@@ -784,7 +788,7 @@ app.post('/v1/character/:characterId/image', async (req, res) => {
     
     // Get updated character
     const updatedCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId) 
+      _id: toDatabaseId(characterId)
     });
     
     return res.status(200).json({
@@ -844,7 +848,7 @@ app.get('/v1/character/:characterId', async (req, res) => {
     const { clerkId } = req.query;
     
     // Validate input
-    if (!characterId) {
+    if (!characterId || !clerkId) {
       return res.status(400).json({ error: 'Character ID is required' });
     }
     
@@ -854,7 +858,7 @@ app.get('/v1/character/:characterId', async (req, res) => {
     
     // Get the character
     const character = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId)
+      _id: toDatabaseId(characterId)
     });
     
     if (!character) {
@@ -862,7 +866,7 @@ app.get('/v1/character/:characterId', async (req, res) => {
     }
     
     // If clerkId is provided, check that the user has access to this character
-    if (clerkId && character.clerkId !== clerkId) {
+    if (character.clerkId !== clerkId) {
       return res.status(403).json({ error: 'You do not have access to this character' });
     }
     
@@ -909,7 +913,7 @@ app.post('/v1/conversations', async (req, res) => {
     
     // Check if character exists
     const character = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId)
+      _id: toDatabaseId(characterId)
     });
     
     if (!character) {
@@ -918,7 +922,7 @@ app.post('/v1/conversations', async (req, res) => {
     
     // Check conversation limit (max 10 conversations per character)
     const conversationCount = await conversationsCollection.countDocuments({
-      characterId: new ObjectId(characterId),
+      characterId: toDatabaseId(characterId),
       clerkId
     });
     
@@ -934,7 +938,7 @@ app.post('/v1/conversations', async (req, res) => {
     const newConversation = {
       userId: existingUser._id,
       clerkId,
-      characterId: new ObjectId(characterId),
+      characterId: toDatabaseId(characterId),
       title: title || `Chat with ${character.name}`,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -1013,7 +1017,7 @@ app.post('/v1/conversations', async (req, res) => {
         
         // Call Gemini API
         const response = await ai.models.generateContent({
-          model: "gemini-1.5-flash",
+          model: "gemini-2.5-flash-lite",
           contents: prompt
         });
         
@@ -1038,7 +1042,7 @@ app.post('/v1/conversations', async (req, res) => {
     
     // Update character's conversation count
     await charactersCollection.updateOne(
-      { _id: new ObjectId(characterId) },
+      { _id: toDatabaseId(characterId) },
       { 
         $inc: { conversationCount: 1 },
         $set: { lastInteraction: new Date() }
@@ -1083,14 +1087,25 @@ app.get('/v1/conversations/:clerkId', async (req, res) => {
     
     // Add character filter if provided
     if (characterId) {
-      query.characterId = new ObjectId(characterId);
+      query.characterId = toDatabaseId(characterId);
     }
     
     // Get conversations
     const conversations = await conversationsCollection
-      .find(query)
+      .find(query, {
+        projection: {
+          _id: 1,
+          userId: 1,
+          clerkId: 1,
+          characterId: 1,
+          title: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          messageCount: 1,
+          pinnedMessages: 1,
+        },
+      })
       .sort({ updatedAt: -1 })
-      .project({ messages: 0 }) // Exclude messages for listing
       .toArray();
     
     return res.status(200).json({
@@ -1119,7 +1134,7 @@ app.get('/v1/conversations/:clerkId/:conversationId', async (req, res) => {
     }
     
     // Validate that conversationId is a valid ObjectId
-    if (!ObjectId.isValid(conversationId)) {
+    if (!isValidDocumentId(conversationId)) {
       return res.status(400).json({ error: 'Invalid conversation ID format' });
     }
     
@@ -1130,7 +1145,7 @@ app.get('/v1/conversations/:clerkId/:conversationId', async (req, res) => {
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1176,11 +1191,12 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
     // Connect to database
     const db = await connectToDatabase();
     const conversationsCollection = db.collection('conversations');
+    const messagesRepository = db.messages;
     const charactersCollection = db.collection('characters');
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1206,14 +1222,7 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
     };
     
     // Add user message to conversation
-    await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
-      { 
-        $push: { messages: userMessage },
-        $inc: { messageCount: 1 },
-        $set: { updatedAt: new Date() }
-      }
-    );
+    await messagesRepository.append(toDatabaseId(conversationId), userMessage);
     
     // Get character emotions
     const emotions = character.personality?.emotions || {
@@ -1330,7 +1339,7 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
     
     // Call Gemini API
     const chat = ai.chats.create({
-      model: "gemini-1.5-flash",
+      model: "gemini-2.5-flash-lite",
       // model: "learnlm-2.0-flash-experimental",
       history: chatHistory
     });
@@ -1355,14 +1364,7 @@ app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
     };
     
     // Add AI message to conversation
-    await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
-      { 
-        $push: { messages: aiMessage },
-        $inc: { messageCount: 1 },
-        $set: { updatedAt: new Date() }
-      }
-    );
+    await messagesRepository.append(toDatabaseId(conversationId), aiMessage);
     
     // Update character's last interaction
     await charactersCollection.updateOne(
@@ -1398,11 +1400,12 @@ app.post('/v1/conversations/:conversationId/regenerate', async (req, res) => {
     // Connect to database
     const db = await connectToDatabase();
     const conversationsCollection = db.collection('conversations');
+    const messagesRepository = db.messages;
     const charactersCollection = db.collection('characters');
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1443,7 +1446,7 @@ app.post('/v1/conversations/:conversationId/regenerate', async (req, res) => {
     
     // Update conversation with only messages to keep
     await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
+      { _id: toDatabaseId(conversationId) },
       { 
         $set: { 
           messages: messagesToKeep,
@@ -1586,14 +1589,7 @@ app.post('/v1/conversations/:conversationId/regenerate', async (req, res) => {
     };
     
     // Add AI message to conversation
-    await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
-      { 
-        $push: { messages: aiMessage },
-        $inc: { messageCount: 1 },
-        $set: { updatedAt: new Date() }
-      }
-    );
+    await messagesRepository.append(toDatabaseId(conversationId), aiMessage);
     
     return res.status(200).json({
       success: true,
@@ -1630,7 +1626,7 @@ app.put('/v1/conversations/:conversationId/messages/:messageId', async (req, res
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1660,7 +1656,7 @@ app.put('/v1/conversations/:conversationId/messages/:messageId', async (req, res
     
     // Update conversation
     await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
+      { _id: toDatabaseId(conversationId) },
       { 
         $set: { 
           messages: messagesToKeep,
@@ -1701,7 +1697,7 @@ app.delete('/v1/conversations/:conversationId/messages/:messageId', async (req, 
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1721,7 +1717,7 @@ app.delete('/v1/conversations/:conversationId/messages/:messageId', async (req, 
     
     // Update conversation
     await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
+      { _id: toDatabaseId(conversationId) },
       { 
         $set: { 
           messages: messagesToKeep,
@@ -1759,10 +1755,11 @@ app.post('/v1/conversations/:conversationId/clear', async (req, res) => {
     // Connect to database
     const db = await connectToDatabase();
     const conversationsCollection = db.collection('conversations');
+    const messagesRepository = db.messages;
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1771,16 +1768,7 @@ app.post('/v1/conversations/:conversationId/clear', async (req, res) => {
     }
     
     // Update conversation
-    await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
-      { 
-        $set: { 
-          messages: [],
-          messageCount: 0,
-          updatedAt: new Date()
-        }
-      }
-    );
+    await messagesRepository.clear(toDatabaseId(conversationId));
     
     return res.status(200).json({
       success: true,
@@ -1813,7 +1801,7 @@ app.delete('/v1/conversations/:conversationId', async (req, res) => {
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1822,7 +1810,7 @@ app.delete('/v1/conversations/:conversationId', async (req, res) => {
     }
     
     // Delete conversation
-    await conversationsCollection.deleteOne({ _id: new ObjectId(conversationId) });
+    await conversationsCollection.deleteOne({ _id: toDatabaseId(conversationId) });
     
     return res.status(200).json({
       success: true,
@@ -1859,7 +1847,7 @@ app.put('/v1/conversations/:conversationId', async (req, res) => {
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -1869,7 +1857,7 @@ app.put('/v1/conversations/:conversationId', async (req, res) => {
     
     // Update conversation
     await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
+      { _id: toDatabaseId(conversationId) },
       { 
         $set: { 
           title,
@@ -1918,7 +1906,7 @@ app.put('/v1/character/:characterId/emotional-expression', async (req, res) => {
     
     // Check if character exists and belongs to the user
     const existingCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId),
+      _id: toDatabaseId(characterId),
       clerkId
     });
     
@@ -1936,7 +1924,7 @@ app.put('/v1/character/:characterId/emotional-expression', async (req, res) => {
     
     // Update character
     const updateResult = await charactersCollection.updateOne(
-      { _id: new ObjectId(characterId) },
+      { _id: toDatabaseId(characterId) },
       { 
         $set: { 
           emotionalExpression,
@@ -1951,7 +1939,7 @@ app.put('/v1/character/:characterId/emotional-expression', async (req, res) => {
     
     // Get updated character
     const updatedCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId) 
+      _id: toDatabaseId(characterId)
     });
     
     return res.status(200).json({
@@ -1981,7 +1969,7 @@ app.put('/v1/character/:characterId/emotions', async (req, res) => {
     }
     
     // Validate that characterId is a valid ObjectId
-    if (!ObjectId.isValid(characterId)) {
+    if (!isValidDocumentId(characterId)) {
       return res.status(400).json({ error: 'Invalid character ID format' });
     }
     
@@ -2020,7 +2008,7 @@ app.put('/v1/character/:characterId/emotions', async (req, res) => {
     
     // Check if character exists and belongs to the user
     const existingCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId),
+      _id: toDatabaseId(characterId),
       clerkId
     });
     
@@ -2042,7 +2030,7 @@ app.put('/v1/character/:characterId/emotions', async (req, res) => {
     
     // Update character
     const updateResult = await charactersCollection.updateOne(
-      { _id: new ObjectId(characterId) },
+      { _id: toDatabaseId(characterId) },
       { 
         $set: { 
           'personality.emotions': updatedEmotions,
@@ -2057,7 +2045,7 @@ app.put('/v1/character/:characterId/emotions', async (req, res) => {
     
     // Get updated character
     const updatedCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId) 
+      _id: toDatabaseId(characterId)
     });
     
     return res.status(200).json({
@@ -2091,7 +2079,7 @@ app.post('/v1/conversations/:conversationId/messages/:messageId/pin', async (req
     }
     
     // Validate that conversationId is a valid ObjectId
-    if (!ObjectId.isValid(conversationId)) {
+    if (!isValidDocumentId(conversationId)) {
       return res.status(400).json({ error: 'Invalid conversation ID format' });
     }
     
@@ -2101,7 +2089,7 @@ app.post('/v1/conversations/:conversationId/messages/:messageId/pin', async (req
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -2132,7 +2120,7 @@ app.post('/v1/conversations/:conversationId/messages/:messageId/pin', async (req
     
     // Add message to pinned messages
     await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
+      { _id: toDatabaseId(conversationId) },
       { 
         $push: { pinnedMessages: messageId },
         $set: { updatedAt: new Date() }
@@ -2171,7 +2159,7 @@ app.post('/v1/conversations/:conversationId/messages/:messageId/unpin', async (r
     }
     
     // Validate that conversationId is a valid ObjectId
-    if (!ObjectId.isValid(conversationId)) {
+    if (!isValidDocumentId(conversationId)) {
       return res.status(400).json({ error: 'Invalid conversation ID format' });
     }
     
@@ -2181,7 +2169,7 @@ app.post('/v1/conversations/:conversationId/messages/:messageId/unpin', async (r
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -2197,7 +2185,7 @@ app.post('/v1/conversations/:conversationId/messages/:messageId/unpin', async (r
     
     // Remove message from pinned messages
     await conversationsCollection.updateOne(
-      { _id: new ObjectId(conversationId) },
+      { _id: toDatabaseId(conversationId) },
       { 
         $pull: { pinnedMessages: messageId },
         $set: { updatedAt: new Date() }
@@ -2232,7 +2220,7 @@ app.get('/v1/conversations/:conversationId/pinned', async (req, res) => {
     }
     
     // Validate that conversationId is a valid ObjectId
-    if (!ObjectId.isValid(conversationId)) {
+    if (!isValidDocumentId(conversationId)) {
       return res.status(400).json({ error: 'Invalid conversation ID format' });
     }
     
@@ -2242,7 +2230,7 @@ app.get('/v1/conversations/:conversationId/pinned', async (req, res) => {
     
     // Get conversation
     const conversation = await conversationsCollection.findOne({ 
-      _id: new ObjectId(conversationId),
+      _id: toDatabaseId(conversationId),
       clerkId
     });
     
@@ -2287,7 +2275,7 @@ app.delete('/v1/character/:characterId', async (req, res) => {
     
     // Check if character exists and belongs to the user
     const existingCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId),
+      _id: toDatabaseId(characterId),
       clerkId
     });
     
@@ -2297,13 +2285,13 @@ app.delete('/v1/character/:characterId', async (req, res) => {
     
     // Delete all conversations associated with this character
     const deleteConversationsResult = await conversationsCollection.deleteMany({
-      characterId: new ObjectId(characterId),
+      characterId: toDatabaseId(characterId),
       clerkId
     });
     
     // Delete the character
     const deleteCharacterResult = await charactersCollection.deleteOne({
-      _id: new ObjectId(characterId)
+      _id: toDatabaseId(characterId)
     });
     
     if (deleteCharacterResult.deletedCount === 0) {
@@ -2385,7 +2373,7 @@ app.put('/v1/character/:characterId', async (req, res) => {
     
     // Check if character exists and belongs to the user
     const existingCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId),
+      _id: toDatabaseId(characterId),
       clerkId
     });
     
@@ -2417,7 +2405,7 @@ app.put('/v1/character/:characterId', async (req, res) => {
     
     // Update character
     const updateResult = await charactersCollection.updateOne(
-      { _id: new ObjectId(characterId) },
+      { _id: toDatabaseId(characterId) },
       { $set: updateData }
     );
     
@@ -2427,7 +2415,7 @@ app.put('/v1/character/:characterId', async (req, res) => {
     
     // Get updated character
     const updatedCharacter = await charactersCollection.findOne({ 
-      _id: new ObjectId(characterId) 
+      _id: toDatabaseId(characterId)
     });
     
     return res.status(200).json({
@@ -2544,7 +2532,7 @@ app.get('/v1/random-character', async (req, res) => {
     
     // Call Gemini API with structured response
     const response = await ai.models.generateContent({
-      model: "gemini-1.5-flash",
+      model: "gemini-2.5-flash-lite",
       contents: prompt,
       config: {
         responseMimeType: "application/json",
@@ -2612,6 +2600,20 @@ app.get('/v1/random-character', async (req, res) => {
   }
 });
 
-app.listen(process.env.PORT || 5000, () => {
+const httpServer = app.listen(process.env.PORT || 5000, () => {
   console.log(`Server is running on port ${process.env.PORT || 5000}`);
 });
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    httpServer.close(async () => {
+      try {
+        await closeDatabase();
+        process.exit(0);
+      } catch (error) {
+        console.error('LioranDB shutdown error:', error.message);
+        process.exit(1);
+      }
+    });
+  });
+}

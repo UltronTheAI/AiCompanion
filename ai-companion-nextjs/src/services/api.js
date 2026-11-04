@@ -12,10 +12,24 @@ if (typeof window !== 'undefined') {
 
 import { isValidObjectId, getObjectIdString } from '@/utils/validation';
 
+let authTokenProvider = null;
+
+const authenticatedFetch = async (url, options = {}) => {
+  const token = authTokenProvider ? await authTokenProvider() : null;
+  const headers = { ...(options.headers || {}) };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return fetch(url, { ...options, headers });
+};
+
 /**
  * Makes API requests to the backend server
  */
 const api = {
+  setAuthTokenProvider: (provider) => {
+    authTokenProvider = provider;
+  },
   // Include API base URL for external reference if needed
   baseUrl: API_BASE_URL,
   
@@ -26,7 +40,7 @@ const api = {
    */
   verifyUser: async (clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/verify-user`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/verify-user`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -54,7 +68,7 @@ const api = {
    */
   updateUserProfile: async (clerkId, profileData) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/users/${clerkId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/users/${clerkId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -82,7 +96,7 @@ const api = {
    */
   createCharacter: async (clerkId, characterData) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/character`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/character`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -114,7 +128,7 @@ const api = {
    */
   uploadCharacterImage: async (characterId, clerkId, imageData) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/character/${characterId}/image`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/character/${characterId}/image`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -144,7 +158,7 @@ const api = {
    */
   getUserCharacters: async (clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/characters/${clerkId}`);
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/characters/${clerkId}`);
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -171,7 +185,7 @@ const api = {
         url += `?clerkId=${clerkId}`;
       }
 
-      const response = await fetch(url);
+      const response = await authenticatedFetch(url);
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -194,7 +208,7 @@ const api = {
    */
   createConversation: async (clerkId, characterId, title = null) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -231,7 +245,7 @@ const api = {
         url += `?characterId=${characterId}`;
       }
 
-      const response = await fetch(url);
+      const response = await authenticatedFetch(url);
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -253,7 +267,7 @@ const api = {
    */
   getConversation: async (clerkId, conversationId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${clerkId}/${conversationId}`);
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${clerkId}/${conversationId}`);
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -276,7 +290,7 @@ const api = {
    */
   sendMessage: async (conversationId, clerkId, message) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationId}/messages`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}/messages`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -307,7 +321,7 @@ const api = {
    */
   regenerateMessage: async (conversationId, clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationId}/regenerate`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}/regenerate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -339,7 +353,7 @@ const api = {
    */
   editMessage: async (conversationId, messageId, clerkId, content) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationId}/messages/${messageId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}/messages/${messageId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -371,7 +385,7 @@ const api = {
    */
   deleteMessage: async (conversationId, messageId, clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationId}/messages/${messageId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}/messages/${messageId}`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -401,7 +415,7 @@ const api = {
    */
   clearConversation: async (conversationId, clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationId}/clear`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}/clear`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -431,7 +445,7 @@ const api = {
    */
   deleteConversation: async (conversationId, clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -462,7 +476,7 @@ const api = {
    */
   updateConversationTitle: async (conversationId, clerkId, title) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -493,7 +507,7 @@ const api = {
    */
   deleteCharacter: async (characterId, clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/character/${characterId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/character/${characterId}`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -524,7 +538,7 @@ const api = {
    */
   updateCharacter: async (characterId, clerkId, characterData) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/character/${characterId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/character/${characterId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -556,7 +570,7 @@ const api = {
    */
   updateCharacterEmotions: async (characterId, clerkId, emotions) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/character/${characterId}/emotions`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/character/${characterId}/emotions`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -605,7 +619,7 @@ const api = {
       console.log(`API call: Getting pinned messages for conversation ${conversationIdStr}`);
       console.log(`API URL: ${API_BASE_URL}/v1/conversations/${conversationIdStr}/pinned?clerkId=${clerkId}`);
       
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationIdStr}/pinned?clerkId=${clerkId}`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationIdStr}/pinned?clerkId=${clerkId}`, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
@@ -643,7 +657,7 @@ const api = {
    */
   getUserLimits: async (clerkId) => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/users/${clerkId}/limits`);
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/users/${clerkId}/limits`);
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -672,7 +686,7 @@ const api = {
         throw new Error('Invalid conversation ID format');
       }
       
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationIdStr}/messages/${messageId}/pin`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationIdStr}/messages/${messageId}/pin`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -709,7 +723,7 @@ const api = {
         throw new Error('Invalid conversation ID format');
       }
       
-      const response = await fetch(`${API_BASE_URL}/v1/conversations/${conversationIdStr}/messages/${messageId}/unpin`, {
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/conversations/${conversationIdStr}/messages/${messageId}/unpin`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -737,7 +751,7 @@ const api = {
    */
   getRandomCharacter: async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/v1/random-character`);
+      const response = await authenticatedFetch(`${API_BASE_URL}/v1/random-character`);
 
       if (!response.ok) {
         const errorData = await response.json();
@@ -752,4 +766,4 @@ const api = {
   }
 };
 
-export default api; 
+export default api;

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useUser } from '@clerk/nextjs';
+import { useAuth as useClerkAuth, useUser } from '@clerk/nextjs';
 import api from '@/services/api';
 
 /**
@@ -8,9 +8,12 @@ import api from '@/services/api';
  */
 export default function useAuth() {
   const { isLoaded, isSignedIn, user } = useUser();
+  const { getToken } = useClerkAuth();
   const [isVerifying, setIsVerifying] = useState(false);
   const [dbUser, setDbUser] = useState(null);
   const [error, setError] = useState(null);
+
+  api.setAuthTokenProvider(getToken);
 
   // Verify user with backend when signed in
   useEffect(() => {
@@ -50,4 +53,4 @@ export default function useAuth() {
     isVerifying,
     error,
   };
-} 
+}
