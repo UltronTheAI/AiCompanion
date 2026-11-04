@@ -746,6 +746,40 @@ const api = {
   },
 
   /**
+   * Lists structured long-term memories for a character.
+   */
+  getCharacterMemories: async (characterId, clerkId) => {
+    const response = await authenticatedFetch(`${API_BASE_URL}/v1/character/${characterId}/memories?clerkId=${encodeURIComponent(clerkId)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Failed to load character memories');
+    return data;
+  },
+
+  /** Deletes one owner-scoped character memory. */
+  deleteCharacterMemory: async (characterId, memoryId, clerkId) => {
+    const response = await authenticatedFetch(`${API_BASE_URL}/v1/character/${characterId}/memories/${memoryId}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clerkId }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Failed to delete character memory');
+    return data;
+  },
+
+  /** Deletes all structured memories for a character without touching chat history. */
+  resetCharacterMemories: async (characterId, clerkId) => {
+    const response = await authenticatedFetch(`${API_BASE_URL}/v1/character/${characterId}/memories/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clerkId }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Failed to reset character memories');
+    return data;
+  },
+
+  /**
    * Gets a randomly generated character
    * @returns {Promise<Object>} - Response with random character data
    */

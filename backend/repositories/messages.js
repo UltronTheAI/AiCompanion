@@ -5,15 +5,15 @@ export class MessagesRepository {
     this.conversations = conversationsRepository;
   }
 
-  append(conversationId, message) {
-    return this.conversations.updateOne(
-      { _id: conversationId },
-      {
-        $push: { messages: message },
-        $inc: { messageCount: 1 },
-        $set: { updatedAt: new Date() },
-      },
-    );
+  append(conversationId, message, options) {
+    const update = {
+      $push: { messages: message },
+      $inc: { messageCount: 1 },
+      $set: { updatedAt: new Date() },
+    };
+    return options
+      ? this.conversations.updateOne({ _id: conversationId }, update, options)
+      : this.conversations.updateOne({ _id: conversationId }, update);
   }
 
   async updateAt(conversationId, messages) {
@@ -26,7 +26,10 @@ export class MessagesRepository {
   clear(conversationId) {
     return this.conversations.updateOne(
       { _id: conversationId },
-      { $set: { messages: [], messageCount: 0, updatedAt: new Date() } },
+      {
+        $set: { messages: [], messageCount: 0, updatedAt: new Date() },
+        $unset: { summary: true, summaryUpdatedAt: true },
+      },
     );
   }
 }

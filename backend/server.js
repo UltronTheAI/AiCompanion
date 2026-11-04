@@ -12,6 +12,9 @@ import { fileURLToPath } from 'url';
 import { connectDatabase, closeDatabase, healthCheck } from './db/connection.js';
 import { isValidDocumentId, toDatabaseId } from './db/values.js';
 import { ensureIndexes, getRepositories } from './repositories/index.js';
+import { deterministicMessageId, generateCompanionResponse } from './services/companionService.js';
+import { ollamaClient } from './services/ollamaClient.js';
+import { createTokenSink, startResponseStream, writeResponseEvent } from './services/responseStreamer.js';
 
 // Get the directory name using ES module pattern
 const __filename = fileURLToPath(import.meta.url);
@@ -42,14 +45,44 @@ function enforceClerkOwnership(req, res, next) {
 }
 
 app.use('/v1', enforceClerkOwnership);
-const ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY });
+let geminiClient;
 
-// Import Type for schema definitions
-const Type = {
-  STRING: "string",
-  ARRAY: "array",
-  OBJECT: "object"
-};
+function getGeminiClient() {
+  if (geminiClient) return geminiClient;
+  const apiKey = process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('Gemini credentials are not configured; TTS is unavailable.');
+  geminiClient = new GoogleGenAI({ apiKey });
+  return geminiClient;
+}
+
+function wantsStreamingResponse(req) {
+  return req.query.stream === '1' || req.query.stream === 'true' || req.get('accept')?.includes('text/event-stream');
+}
+
+function createRequestAbortController(req) {
+  const controller = new AbortController();
+  req.once('aborted', () => controller.abort());
+  return controller;
+}
+
+function analyzeSentencesLocally(text) {
+  return text.match(/[^.!?]+[.!?]+|[^.!?]+$/g)?.map((sentence) => {
+    const value = sentence.trim();
+    const lower = value.toLowerCase();
+    const tone = /love|happy|joy|delight|😊|!/.test(lower)
+      ? 'happy'
+      : /sad|lonely|hurt|cry|miss/.test(lower)
+        ? 'sad'
+        : /angry|hate|annoy|furious/.test(lower)
+          ? 'angry'
+          : /excited|amazing|wonderful|thrill/.test(lower)
+            ? 'excited'
+            : /\?$/.test(value)
+              ? 'curious'
+              : 'neutral';
+    return { tone, text: value };
+  }) || [];
+}
 
 // Available voices mapping
 const AVAILABLE_VOICES = {
@@ -66,144 +99,7 @@ const AVAILABLE_VOICES = {
 };
 
 // Helper function to enhance emotional responses with internal thoughts
-async function enhanceEmotionalResponse(text, character, userMessage) {
-  // Check if emotional expression is disabled for this character
-  if (character.emotionalExpression && character.emotionalExpression.enabled === false) {
-    return text; // Don't add thoughts if disabled
-  }
-  
-  // Check if the response already has thoughts in asterisks
-  if (text.includes('*') && text.split('*').length >= 3) {
-    return text; // Already has thoughts, return as is
-  }
-  
-  // Get intensity level (defaults to moderate)
-  const intensity = character.emotionalExpression?.intensity || "moderate";
-  
-  // Get character emotions
-  const emotions = character.personality?.emotions || {
-    happiness: 50,
-    anger: 0,
-    sadness: 0,
-    excitement: 50,
-    curiosity: 50
-  };
-  
-  // Determine dominant emotions (emotions with values >= 70)
-  const dominantEmotions = Object.entries(emotions)
-    .filter(([_, value]) => value >= 70)
-    .map(([emotion, value]) => ({ emotion, value }))
-    .sort((a, b) => b.value - a.value);
-  
-  // Adjust keyword sensitivity based on intensity and dominant emotions
-  const baseEmotionalKeywords = [
-    'love', 'like you', 'feelings', 'romantic', 'attracted', 'kiss', 'hug', 'touch',
-    'emotion', 'feel', 'heart', 'blush', 'nervous', 'excited', 'intimate', 'close',
-    'relationship', 'date', 'together', 'miss you', 'thinking of you', 'care for you'
-  ];
-  
-  // Add more keywords for higher intensity levels
-  let emotionalKeywords = [...baseEmotionalKeywords];
-  
-  // Add keywords based on dominant emotions
-  dominantEmotions.forEach(({ emotion }) => {
-    switch(emotion) {
-      case 'happiness':
-        emotionalKeywords = emotionalKeywords.concat(['happy', 'joy', 'delighted', 'pleased', 'content']);
-        break;
-      case 'anger':
-        emotionalKeywords = emotionalKeywords.concat(['angry', 'upset', 'annoyed', 'irritated', 'frustrated']);
-        break;
-      case 'sadness':
-        emotionalKeywords = emotionalKeywords.concat(['sad', 'unhappy', 'disappointed', 'depressed', 'melancholy']);
-        break;
-      case 'excitement':
-        emotionalKeywords = emotionalKeywords.concat(['excited', 'thrilled', 'eager', 'enthusiastic', 'energetic']);
-        break;
-      case 'curiosity':
-        emotionalKeywords = emotionalKeywords.concat(['curious', 'interested', 'intrigued', 'fascinated', 'wondering']);
-        break;
-    }
-  });
-  
-  if (intensity === "expressive") {
-    emotionalKeywords = emotionalKeywords.concat([
-      'happy', 'sad', 'angry', 'surprised', 'scared', 'confused',
-      'worried', 'proud', 'grateful', 'curious', 'interested', 'hope'
-    ]);
-  } else if (intensity === "subtle") {
-    // For subtle, only use the strongest emotional keywords
-    emotionalKeywords = baseEmotionalKeywords.filter(k => 
-      ['love', 'romantic', 'kiss', 'intimate', 'feelings', 'heart'].includes(k)
-    );
-  }
-  
-  // Check if this is an emotional moment based on keywords or high emotion values
-  const isEmotionalMoment = emotionalKeywords.some(keyword => 
-    userMessage.toLowerCase().includes(keyword) || text.toLowerCase().includes(keyword)
-  ) || dominantEmotions.length > 0;
-  
-  if (!isEmotionalMoment) {
-    return text; // Not an emotional moment, return as is
-  }
-  
-  try {
-    // Create an emotion description for the prompt
-    const emotionDescription = dominantEmotions.length > 0 
-      ? `The character is currently feeling strong ${dominantEmotions.map(e => e.emotion).join(' and ')}.`
-      : '';
-    
-    // Use Gemini to generate appropriate internal thoughts
-    const prompt = `
-      The AI character ${character.name} has responded to a user with this message:
-      "${text}"
-      
-      The user's message was:
-      "${userMessage}"
-      
-      This appears to be an emotional moment. Generate ONLY internal thoughts that ${character.name} might have
-      but not say directly. These thoughts should reflect true feelings, hesitations, desires, or emotional reactions.
-      
-      ${emotionDescription}
-      
-      Character's emotional state:
-      - Happiness: ${emotions.happiness}/100
-      - Anger: ${emotions.anger}/100
-      - Sadness: ${emotions.sadness}/100
-      - Excitement: ${emotions.excitement}/100
-      - Curiosity: ${emotions.curiosity}/100
-      
-      The emotional expression intensity is set to "${intensity}" (options: subtle, moderate, expressive).
-      ${intensity === "subtle" ? "Keep thoughts very brief and restrained." : ""}
-      ${intensity === "expressive" ? "Make thoughts more detailed and emotionally vivid." : ""}
-      
-      Keep it appropriate. Return ONLY the thoughts without any explanation or formatting.
-    `;
-    
-    const response = await ai.models.generateContent({
-      model: "learnlm-2.0-flash-experimental",
-      contents: prompt
-    });
-    
-    const thoughts = response.text.trim();
-    
-    // Insert thoughts at an appropriate point in the text (preferably at the end of a sentence)
-    const sentences = text.split(/(?<=[.!?])\s+/);
-    
-    if (sentences.length > 1) {
-      // Insert after the first or second sentence
-      const insertPosition = Math.min(1, sentences.length - 1);
-      sentences[insertPosition] = `${sentences[insertPosition]} *${thoughts}*`;
-      return sentences.join(' ');
-    } else {
-      // Just append to the end if there's only one sentence
-      return `${text} *${thoughts}*`;
-    }
-  } catch (error) {
-    console.error('Error enhancing emotional response:', error);
-    return text; // Return original text if enhancement fails
-  }
-}
+// Emotional styling is handled by the local personality and emotional-state services.
 
 // Sentences endpoint to break text into sentences with emotional tones
 app.get('/v1/sentences', async (req, res) => {
@@ -226,43 +122,7 @@ app.get('/v1/sentences', async (req, res) => {
     
     console.log('Processing text for sentence breakdown with emotions');
     
-    // Create prompt for the model
-    const prompt = `
-      Break the following text into sentences and assign an appropriate emotional tone to each sentence.
-      The tone should reflect the emotional content or intent of the sentence (e.g., happy, sad, neutral, excited, informative, etc.).
-      Return only the JSON result.
-      
-      Text to process: "${text}"
-    `;
-    
-    // Call Gemini API with structured response
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash-lite",
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              tone: {
-                type: Type.STRING,
-                description: "The emotional tone of the sentence"
-              },
-              text: {
-                type: Type.STRING,
-                description: "The sentence text"
-              },
-            },
-            propertyOrdering: ["tone", "text"],
-          },
-        },
-      },
-    });
-    
-    // Parse the response
-    const responseData = JSON.parse(response.text);
+    const responseData = analyzeSentencesLocally(text);
     
     // Return the structured response
     res.json(responseData);
@@ -325,7 +185,7 @@ app.get('/v1/tts', async (req, res) => {
     console.log(`Generating TTS with voice: ${voice}, tone: ${tone || 'none'}`);
     
     // Call Gemini API
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: "gemini-2.5-flash-preview-tts",
       contents: [{ parts: [{ text: promptText }] }],
       config: {
@@ -588,7 +448,7 @@ app.put('/v1/users/:clerkId', async (req, res) => {
 // Create AI character endpoint
 app.post('/v1/character', async (req, res) => {
   try {
-    const { clerkId, name, interests, age, description, firstMessageType, firstMessageText, avatarUrl } = req.body;
+    const { clerkId, name, interests, age, description, firstMessageType, firstMessageText, avatarUrl, personality, generation, scenario } = req.body;
     
     // Validate required fields
     if (!clerkId) {
@@ -678,6 +538,8 @@ app.post('/v1/character', async (req, res) => {
         traits: [],
         voice: "Zephyr", // Default voice
         speechStyle: "Conversational",
+        ...(personality && typeof personality === 'object' ? personality : {}),
+        ...(scenario ? { scenario } : {}),
         emotions: {
           happiness: 50,
           anger: 0,
@@ -691,6 +553,7 @@ app.post('/v1/character', async (req, res) => {
         intensity: "moderate", // Options: "subtle", "moderate", "expressive"
         showThoughts: true
       },
+      ...(generation && typeof generation === 'object' ? { generation } : {}),
       firstMessage: {
         type: firstMessageType || 'none', // Options: "fixed", "random", "none"
         text: firstMessageType === 'fixed' ? firstMessageText : ""
@@ -1015,17 +878,20 @@ app.post('/v1/conversations', async (req, res) => {
           IMPORTANT: When expressing emotions, especially during emotional moments, include your internal thoughts in *asterisks* like this: *I'm feeling excited to meet someone new*. These thoughts should reflect your true feelings that you might not directly say out loud.
         `;
         
-        // Call Gemini API
-        const response = await ai.models.generateContent({
-          model: "gemini-2.5-flash-lite",
-          contents: prompt
+        // Generate the opening with the local companion engine.
+        const generated = await generateCompanionResponse({
+          repositories: db,
+          character,
+          conversation: newConversation,
+          clerkId,
+          opening: true,
         });
         
         // Create first message
         firstMessage = {
           id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
           role: 'assistant',
-          content: response.text.trim(),
+          content: generated.content,
           timestamp: new Date()
         };
         
@@ -1173,437 +1039,153 @@ app.get('/v1/conversations/:clerkId/:conversationId', async (req, res) => {
   }
 });
 
-// Send a message in a conversation
+// Local Ollama companion endpoint. Existing clients retain the JSON contract;
+// stream-capable clients can request SSE with Accept: text/event-stream.
 app.post('/v1/conversations/:conversationId/messages', async (req, res) => {
+  const streaming = wantsStreamingResponse(req);
+  const abortController = createRequestAbortController(req);
   try {
     const { conversationId } = req.params;
-    const { clerkId, message } = req.body;
-    
-    // Validate input
-    if (!clerkId) {
-      return res.status(400).json({ error: 'Clerk ID is required' });
-    }
-    
-    if (!message) {
-      return res.status(400).json({ error: 'Message is required' });
-    }
-    
-    // Connect to database
+    const { clerkId, message, clientMessageId } = req.body;
+    if (!clerkId) return res.status(400).json({ error: 'Clerk ID is required' });
+    if (typeof message !== 'string' || !message.trim()) return res.status(400).json({ error: 'Message is required' });
+    if (message.length > 4000) return res.status(400).json({ error: 'Message must be 4000 characters or less' });
+    if (streaming) startResponseStream(res);
+
     const db = await connectToDatabase();
-    const conversationsCollection = db.collection('conversations');
-    const messagesRepository = db.messages;
-    const charactersCollection = db.collection('characters');
-    
-    // Get conversation
-    const conversation = await conversationsCollection.findOne({ 
-      _id: toDatabaseId(conversationId),
-      clerkId
-    });
-    
-    if (!conversation) {
-      return res.status(404).json({ error: 'Conversation not found' });
-    }
-    
-    // Get character
-    const character = await charactersCollection.findOne({
-      _id: conversation.characterId
-    });
-    
-    if (!character) {
-      return res.status(404).json({ error: 'Character not found' });
-    }
-    
-    // Create user message
-    const userMessage = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-      role: 'user',
-      content: message,
-      timestamp: new Date()
-    };
-    
-    // Add user message to conversation
-    await messagesRepository.append(toDatabaseId(conversationId), userMessage);
-    
-    // Get character emotions
-    const emotions = character.personality?.emotions || {
-      happiness: 50,
-      anger: 0,
-      sadness: 0,
-      excitement: 50,
-      curiosity: 50
-    };
-    
-    // Determine dominant emotions (emotions with values >= 70)
-    const dominantEmotions = Object.entries(emotions)
-      .filter(([_, value]) => value >= 70)
-      .map(([emotion, value]) => ({ emotion, value }))
-      .sort((a, b) => b.value - a.value);
-    
-    // Create emotion description for the prompt
-    let emotionDescription = '';
-    if (dominantEmotions.length > 0) {
-      emotionDescription = `You are currently feeling strong ${dominantEmotions.map(e => e.emotion).join(' and ')}. This should significantly influence your response tone and content.`;
-    }
-    
-    // Generate character context prompt
-    const characterContext = `
-      You are ${character.name}, an AI character with the following description:
-      ${character.description || 'A helpful AI assistant'}
-      
-      ${character.interests && character.interests.length > 0 
-        ? `Your interests include: ${character.interests.join(', ')}`
-        : ''}
-      
-      ${character.age ? `You are ${character.age} years old.` : ''}
-      
-      Your emotional state:
-      - Happiness: ${emotions.happiness}/100
-      - Anger: ${emotions.anger}/100
-      - Sadness: ${emotions.sadness}/100
-      - Excitement: ${emotions.excitement}/100
-      - Curiosity: ${emotions.curiosity}/100
-      
-      ${emotionDescription}
-      
-      Adjust your responses to reflect these emotional states. Higher values mean stronger emotions.
-      
-      For example:
-      - With high happiness: Be more cheerful, optimistic, and use positive language
-      - With high anger: Be more curt, direct, or show irritation subtly
-      - With high sadness: Use more melancholic tone, express concern or disappointment
-      - With high excitement: Be more energetic, use exclamations, show enthusiasm
-      - With high curiosity: Ask more questions, show interest in learning more
+    const conversation = await db.conversations.findOne({ _id: toDatabaseId(conversationId), clerkId });
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
+    const character = await db.characters.findOne({ _id: conversation.characterId, clerkId });
+    if (!character) return res.status(404).json({ error: 'Character not found' });
 
-      Respond to the user's message in character.
-
-      IMPORTANT: When expressing emotions, especially during romantic, intimate, or emotionally charged moments, include your internal thoughts in *asterisks* like this: *I'm feeling nervous about this*. These thoughts should reflect your true feelings, hesitations, desires, or emotional reactions that you might not directly say out loud.
-    `;
-    
-    // Prepare chat history for AI
-    const chatHistory = [];
-    
-    // Add first message as model message with character context
-    chatHistory.push({
-      role: 'model',
-      parts: [{ text: characterContext }]
-    });
-    
-    // Get pinned messages (if any)
-    const pinnedMessageIds = conversation.pinnedMessages || [];
-    const pinnedMessages = conversation.messages.filter(msg => pinnedMessageIds.includes(msg.id));
-    
-    // Add pinned messages first with special marker
-    if (pinnedMessages.length > 0) {
-      chatHistory.push({
-        role: 'model',
-        parts: [{ text: "IMPORTANT CONTEXT (pinned messages):" }]
-      });
-      
-      pinnedMessages.forEach(msg => {
-        // Map 'assistant' role to 'model' for Gemini API compatibility
-        const role = msg.role === 'assistant' ? 'model' : msg.role;
-        // Only add if role is 'user' or 'model' (skip 'system' roles)
-        if (role === 'user' || role === 'model') {
-          chatHistory.push({
-            role: role,
-            parts: [{ text: `${msg.role === 'user' ? 'User' : character.name}: ${msg.content}` }]
-          });
-        }
-      });
-      
-      chatHistory.push({
-        role: 'model',
-        parts: [{ text: "END OF PINNED MESSAGES. Continue the conversation naturally without explicitly referencing these pinned messages." }]
-      });
-    }
-    
-    // Add conversation history (last 20 messages)
-    const recentMessages = conversation.messages.slice(-20);
-    recentMessages.forEach(msg => {
-      // Map 'assistant' role to 'model' for Gemini API compatibility
-      const role = msg.role === 'assistant' ? 'model' : msg.role;
-      // Only add if role is 'user' or 'model' (skip 'system' roles)
-      if (role === 'user' || role === 'model') {
-        chatHistory.push({
-          role: role,
-          parts: [{ text: msg.content }]
-        });
+    const requestKey = req.get('Idempotency-Key') || clientMessageId;
+    const userMessageId = requestKey
+      ? deterministicMessageId(`${conversationId}:${clerkId}:${requestKey}`, 'msg')
+      : `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+    const existingMessages = Array.isArray(conversation.messages) ? conversation.messages : [];
+    const existingUserMessage = existingMessages.find((candidate) => candidate.id === userMessageId);
+    const aiMessageId = deterministicMessageId(`${conversationId}:${userMessageId}`, 'msg');
+    const existingAiMessage = existingMessages.find((candidate) => candidate.id === aiMessageId);
+    if (existingAiMessage) {
+      if (streaming) {
+        writeResponseEvent(res, 'done', { success: true, message: existingAiMessage });
+        return res.end();
       }
-    });
-    
-    // Add the new user message to history
-    chatHistory.push({
+      return res.status(200).json({ success: true, message: existingAiMessage });
+    }
+
+    const userMessage = existingUserMessage || {
+      id: userMessageId,
       role: 'user',
-      parts: [{ text: message }]
-    });
-    
-    // Call Gemini API
-    const chat = ai.chats.create({
-      model: "gemini-2.5-flash-lite",
-      // model: "learnlm-2.0-flash-experimental",
-      history: chatHistory
-    });
-    
-    const aiResponse = await chat.sendMessage({
-      message: message
-    });
-    
-    // Enhance the response with emotional thoughts if needed
-    const enhancedResponse = await enhanceEmotionalResponse(
-      aiResponse.text, 
-      character, 
-      message
-    );
-    
-    // Create AI message
-    const aiMessage = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-      role: 'assistant',
-      content: enhancedResponse,
-      timestamp: new Date()
+      content: message.trim(),
+      timestamp: new Date().toISOString(),
     };
-    
-    // Add AI message to conversation
-    await messagesRepository.append(toDatabaseId(conversationId), aiMessage);
-    
-    // Update character's last interaction
-    await charactersCollection.updateOne(
-      { _id: conversation.characterId },
-      { $set: { lastInteraction: new Date() } }
-    );
-    
-    return res.status(200).json({
-      success: true,
-      message: aiMessage
+    if (!existingUserMessage) {
+      await db.messages.append(toDatabaseId(conversationId), userMessage, {
+        idempotencyKey: requestKey ? `message:${conversationId}:${userMessageId}:user` : undefined,
+      });
+    }
+
+    const promptConversation = {
+      ...conversation,
+      messages: existingUserMessage ? existingMessages : [...existingMessages, userMessage],
+    };
+    const result = await generateCompanionResponse({
+      repositories: db,
+      character,
+      conversation: promptConversation,
+      clerkId,
+      userMessage: userMessage.content,
+      signal: abortController.signal,
+      onToken: streaming ? createTokenSink(res) : undefined,
     });
-    
+    const aiMessage = {
+      id: aiMessageId,
+      role: 'assistant',
+      content: result.content,
+      timestamp: new Date().toISOString(),
+    };
+    await db.messages.append(toDatabaseId(conversationId), aiMessage, {
+      idempotencyKey: requestKey ? `message:${conversationId}:${userMessageId}:assistant` : undefined,
+    });
+
+    if (streaming && res.headersSent) {
+      writeResponseEvent(res, 'done', { success: true, message: aiMessage, model: result.model });
+      return res.end();
+    }
+    return res.status(200).json({ success: true, message: aiMessage });
   } catch (error) {
-    console.error('Send Message API Error:', error);
-    res.status(500).json({ 
-      error: 'Failed to send message', 
-      details: error.message 
-    });
+    console.error('Ollama Send Message API Error:', error.message);
+    if (streaming) {
+      if (!res.writableEnded) {
+        writeResponseEvent(res, 'error', { error: error.message, code: error.code || 'COMPANION_ERROR' });
+        res.end();
+      }
+      return;
+    }
+    const status = Number.isInteger(error.status) ? error.status : 500;
+    return res.status(status).json({ error: 'Failed to send message', details: error.message, code: error.code });
   }
 });
 
-// Regenerate AI response for the last message
+
+// Regenerate through the local companion engine.
 app.post('/v1/conversations/:conversationId/regenerate', async (req, res) => {
+  const streaming = wantsStreamingResponse(req);
+  const abortController = createRequestAbortController(req);
   try {
     const { conversationId } = req.params;
     const { clerkId } = req.body;
-    
-    // Validate input
-    if (!clerkId) {
-      return res.status(400).json({ error: 'Clerk ID is required' });
-    }
-    
-    // Connect to database
+    if (!clerkId) return res.status(400).json({ error: 'Clerk ID is required' });
+    if (streaming) startResponseStream(res);
     const db = await connectToDatabase();
-    const conversationsCollection = db.collection('conversations');
-    const messagesRepository = db.messages;
-    const charactersCollection = db.collection('characters');
-    
-    // Get conversation
-    const conversation = await conversationsCollection.findOne({ 
-      _id: toDatabaseId(conversationId),
-      clerkId
-    });
-    
-    if (!conversation) {
-      return res.status(404).json({ error: 'Conversation not found' });
-    }
-    
-    // Check if there are messages to regenerate
-    if (!conversation.messages || conversation.messages.length < 2) {
-      return res.status(400).json({ error: 'No messages to regenerate' });
-    }
-    
-    // Get character
-    const character = await charactersCollection.findOne({
-      _id: conversation.characterId
-    });
-    
-    if (!character) {
-      return res.status(404).json({ error: 'Character not found' });
-    }
-    
-    // Find the last user message
-    let lastUserMessageIndex = -1;
-    for (let i = conversation.messages.length - 1; i >= 0; i--) {
-      if (conversation.messages[i].role === 'user') {
-        lastUserMessageIndex = i;
-        break;
-      }
-    }
-    
-    if (lastUserMessageIndex === -1) {
-      return res.status(400).json({ error: 'No user message found to respond to' });
-    }
-    
-    // Remove all AI messages after the last user message
-    const messagesToKeep = conversation.messages.slice(0, lastUserMessageIndex + 1);
-    const lastUserMessage = conversation.messages[lastUserMessageIndex];
-    
-    // Update conversation with only messages to keep
-    await conversationsCollection.updateOne(
-      { _id: toDatabaseId(conversationId) },
-      { 
-        $set: { 
-          messages: messagesToKeep,
-          messageCount: messagesToKeep.length,
-          updatedAt: new Date()
-        }
-      }
+    const conversation = await db.conversations.findOne({ _id: toDatabaseId(conversationId), clerkId });
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
+    const messages = Array.isArray(conversation.messages) ? conversation.messages : [];
+    const lastUserIndex = messages.map((item) => item.role).lastIndexOf('user');
+    if (lastUserIndex < 0) return res.status(400).json({ error: 'No user message found to respond to' });
+    const character = await db.characters.findOne({ _id: conversation.characterId, clerkId });
+    if (!character) return res.status(404).json({ error: 'Character not found' });
+    const messagesToKeep = messages.slice(0, lastUserIndex + 1);
+    await db.conversations.updateOne(
+      { _id: toDatabaseId(conversationId), clerkId },
+      { $set: { messages: messagesToKeep, messageCount: messagesToKeep.length, updatedAt: new Date() } },
     );
-    
-    // Get character emotions
-    const emotions = character.personality?.emotions || {
-      happiness: 50,
-      anger: 0,
-      sadness: 0,
-      excitement: 50,
-      curiosity: 50
-    };
-    
-    // Determine dominant emotions (emotions with values >= 70)
-    const dominantEmotions = Object.entries(emotions)
-      .filter(([_, value]) => value >= 70)
-      .map(([emotion, value]) => ({ emotion, value }))
-      .sort((a, b) => b.value - a.value);
-    
-    // Create emotion description for the prompt
-    let emotionDescription = '';
-    if (dominantEmotions.length > 0) {
-      emotionDescription = `You are currently feeling strong ${dominantEmotions.map(e => e.emotion).join(' and ')}. This should significantly influence your response tone and content.`;
-    }
-    
-    // Generate character context prompt
-    const characterContext = `
-      You are ${character.name}, an AI character with the following description:
-      ${character.description || 'A helpful AI assistant'}
-      
-      ${character.interests && character.interests.length > 0 
-        ? `Your interests include: ${character.interests.join(', ')}`
-        : ''}
-      
-      ${character.age ? `You are ${character.age} years old.` : ''}
-      
-      Your emotional state:
-      - Happiness: ${emotions.happiness}/100
-      - Anger: ${emotions.anger}/100
-      - Sadness: ${emotions.sadness}/100
-      - Excitement: ${emotions.excitement}/100
-      - Curiosity: ${emotions.curiosity}/100
-      
-      ${emotionDescription}
-      
-      Adjust your responses to reflect these emotional states. Higher values mean stronger emotions.
-      
-      For example:
-      - With high happiness: Be more cheerful, optimistic, and use positive language
-      - With high anger: Be more curt, direct, or show irritation subtly
-      - With high sadness: Use more melancholic tone, express concern or disappointment
-      - With high excitement: Be more energetic, use exclamations, show enthusiasm
-      - With high curiosity: Ask more questions, show interest in learning more
-
-      Respond to the user's message in character.
-
-      IMPORTANT: When expressing emotions, especially during romantic, intimate, or emotionally charged moments, include your internal thoughts in *asterisks* like this: *I'm feeling nervous about this*. These thoughts should reflect your true feelings, hesitations, desires, or emotional reactions that you might not directly say out loud.
-    `;
-    
-    // Prepare chat history for AI
-    const chatHistory = [];
-    
-    // Add first message as model message with character context
-    chatHistory.push({
-      role: 'model',
-      parts: [{ text: characterContext }]
+    const result = await generateCompanionResponse({
+      repositories: db,
+      character,
+      conversation: { ...conversation, messages: messagesToKeep },
+      clerkId,
+      userMessage: messagesToKeep[lastUserIndex].content,
+      signal: abortController.signal,
+      onToken: streaming ? createTokenSink(res) : undefined,
     });
-    
-    // Get pinned messages (if any)
-    const pinnedMessageIds = conversation.pinnedMessages || [];
-    const pinnedMessages = conversation.messages.filter(msg => pinnedMessageIds.includes(msg.id));
-    
-    // Add pinned messages first with special marker
-    if (pinnedMessages.length > 0) {
-      chatHistory.push({
-        role: 'model',
-        parts: [{ text: "IMPORTANT CONTEXT (pinned messages):" }]
-      });
-      
-      pinnedMessages.forEach(msg => {
-        // Map 'assistant' role to 'model' for Gemini API compatibility
-        const role = msg.role === 'assistant' ? 'model' : msg.role;
-        // Only add if role is 'user' or 'model' (skip 'system' roles)
-        if (role === 'user' || role === 'model') {
-          chatHistory.push({
-            role: role,
-            parts: [{ text: `${msg.role === 'user' ? 'User' : character.name}: ${msg.content}` }]
-          });
-        }
-      });
-      
-      chatHistory.push({
-        role: 'model',
-        parts: [{ text: "END OF PINNED MESSAGES. Continue the conversation naturally without explicitly referencing these pinned messages." }]
-      });
-    }
-    
-    // Add conversation history (last 20 messages)
-    const recentMessages = messagesToKeep.slice(-20);
-    recentMessages.forEach(msg => {
-      // Map 'assistant' role to 'model' for Gemini API compatibility
-      const role = msg.role === 'assistant' ? 'model' : msg.role;
-      // Only add if role is 'user' or 'model' (skip 'system' roles)
-      if (role === 'user' || role === 'model') {
-        chatHistory.push({
-          role: role,
-          parts: [{ text: msg.content }]
-        });
-      }
-    });
-    
-    // Call Gemini API
-    const chat = ai.chats.create({
-      model: "learnlm-2.0-flash-experimental",
-      history: chatHistory
-    });
-    
-    const aiResponse = await chat.sendMessage({
-      message: lastUserMessage.content
-    });
-    
-    // Enhance the response with emotional thoughts if needed
-    const enhancedResponse = await enhanceEmotionalResponse(
-      aiResponse.text, 
-      character, 
-      lastUserMessage.content
-    );
-    
-    // Create new AI message
     const aiMessage = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+      id: deterministicMessageId(`${conversationId}:${messagesToKeep[lastUserIndex].id}:${Date.now()}`, 'msg'),
       role: 'assistant',
-      content: enhancedResponse,
-      timestamp: new Date()
+      content: result.content,
+      timestamp: new Date().toISOString(),
     };
-    
-    // Add AI message to conversation
-    await messagesRepository.append(toDatabaseId(conversationId), aiMessage);
-    
-    return res.status(200).json({
-      success: true,
-      message: aiMessage
-    });
-    
+    await db.messages.append(toDatabaseId(conversationId), aiMessage);
+    if (streaming && res.headersSent) {
+      writeResponseEvent(res, 'done', { success: true, message: aiMessage, model: result.model });
+      return res.end();
+    }
+    return res.status(200).json({ success: true, message: aiMessage });
   } catch (error) {
-    console.error('Regenerate Message API Error:', error);
-    res.status(500).json({ 
-      error: 'Failed to regenerate message', 
-      details: error.message 
-    });
+    console.error('Ollama Regenerate API Error:', error.message);
+    if (streaming) {
+      if (!res.writableEnded) {
+        writeResponseEvent(res, 'error', { error: error.message, code: error.code || 'COMPANION_ERROR' });
+        res.end();
+      }
+      return;
+    }
+    const status = Number.isInteger(error.status) ? error.status : 500;
+    return res.status(status).json({ error: 'Failed to regenerate message', details: error.message, code: error.code });
   }
 });
+
 
 // Edit a message in a conversation
 app.put('/v1/conversations/:conversationId/messages/:messageId', async (req, res) => {
@@ -2318,7 +1900,7 @@ app.delete('/v1/character/:characterId', async (req, res) => {
 app.put('/v1/character/:characterId', async (req, res) => {
   try {
     const { characterId } = req.params;
-    const { clerkId, name, interests, age, description, firstMessageType, firstMessageText, avatarUrl } = req.body;
+    const { clerkId, name, interests, age, description, firstMessageType, firstMessageText, avatarUrl, personality, generation, scenario } = req.body;
     
     // Validate required fields
     if (!characterId || !clerkId) {
@@ -2401,6 +1983,19 @@ app.put('/v1/character/:characterId', async (req, res) => {
         type: firstMessageType,
         text: firstMessageType === 'fixed' ? firstMessageText : (existingCharacter.firstMessage?.text || "")
       };
+    }
+
+    if (personality && typeof personality === 'object') {
+      updateData.personality = {
+        ...(existingCharacter.personality || {}),
+        ...personality,
+        ...(scenario !== undefined ? { scenario: String(scenario).slice(0, 1000) } : {}),
+      };
+    } else if (scenario !== undefined) {
+      updateData['personality.scenario'] = String(scenario).slice(0, 1000);
+    }
+    if (generation && typeof generation === 'object') {
+      updateData.generation = { ...(existingCharacter.generation || {}), ...generation };
     }
     
     // Update character
@@ -2500,7 +2095,53 @@ app.get('/v1/users/:clerkId/limits', async (req, res) => {
   }
 });
 
-// Random character generator endpoint
+// Character memory endpoints
+app.get('/v1/character/:characterId/memories', async (req, res) => {
+  try {
+    const { characterId } = req.params;
+    const { clerkId } = req.query;
+    if (!clerkId) return res.status(400).json({ error: 'Clerk ID is required' });
+    const db = await connectToDatabase();
+    const character = await db.characters.findOne({ _id: toDatabaseId(characterId), clerkId });
+    if (!character) return res.status(404).json({ error: 'Character not found' });
+    const memories = await db.memories.listForCharacter(clerkId, toDatabaseId(characterId), 100);
+    return res.json({ success: true, memories });
+  } catch (error) {
+    console.error('List memories API Error:', error.message);
+    return res.status(500).json({ error: 'Failed to get character memories', details: error.message });
+  }
+});
+
+app.delete('/v1/character/:characterId/memories/:memoryId', async (req, res) => {
+  try {
+    const { characterId, memoryId } = req.params;
+    const clerkId = req.body?.clerkId || req.query?.clerkId;
+    if (!clerkId) return res.status(400).json({ error: 'Clerk ID is required' });
+    const db = await connectToDatabase();
+    const result = await db.memories.deleteForOwner(toDatabaseId(memoryId), clerkId, toDatabaseId(characterId));
+    if (!result.deletedCount) return res.status(404).json({ error: 'Memory not found' });
+    return res.json({ success: true, deleted: true });
+  } catch (error) {
+    console.error('Delete memory API Error:', error.message);
+    return res.status(500).json({ error: 'Failed to delete character memory', details: error.message });
+  }
+});
+
+app.post('/v1/character/:characterId/memories/reset', async (req, res) => {
+  try {
+    const { characterId } = req.params;
+    const { clerkId } = req.body;
+    if (!clerkId) return res.status(400).json({ error: 'Clerk ID is required' });
+    const db = await connectToDatabase();
+    const result = await db.memories.deleteAllForCharacter(clerkId, toDatabaseId(characterId));
+    return res.json({ success: true, deletedCount: result.deletedCount || 0 });
+  } catch (error) {
+    console.error('Reset memories API Error:', error.message);
+    return res.status(500).json({ error: 'Failed to reset character memories', details: error.message });
+  }
+});
+
+// Random character generator endpoint (Ollama-backed)
 app.get('/v1/random-character', async (req, res) => {
   try {
     console.log('Generating random character data');
@@ -2530,50 +2171,11 @@ app.get('/v1/random-character', async (req, res) => {
       Return ONLY the JSON output without any additional text or explanations.
     `;
     
-    // Call Gemini API with structured response
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash-lite",
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            name: {
-              type: Type.STRING,
-              description: "The character's name"
-            },
-            description: {
-              type: Type.STRING,
-              description: "A detailed description of the character under 1000 characters"
-            },
-            age: {
-              type: Type.STRING,
-              description: "The character's age as a number"
-            },
-            interests: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.STRING,
-                description: "An interest or hobby of the character under 200 characters"
-              },
-              description: "A list of 10 interests or hobbies"
-            },
-            greeting: {
-              type: Type.STRING,
-              description: "A custom greeting message from the character under 200 characters"
-            },
-            gender: {
-              type: Type.STRING,
-              description: "The gender of the character (male or female) for avatar purposes"
-            }
-          },
-          required: ["name", "description", "age", "interests", "greeting", "gender"],
-        },
-      },
+    const response = await ollamaClient.generate({
+      prompt,
+      format: 'json',
+      character: { generation: { maxGeneratedTokens: 500, responseCharacterLimit: 500 } },
     });
-    
-    // Parse the response
     const characterData = JSON.parse(response.text);
     
     // Convert age to number if it's a string

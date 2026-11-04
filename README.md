@@ -25,6 +25,7 @@ AiCompanion/
 - **Conversational AI**: Chat with AI characters that maintain their unique personalities
 - **Character Management**: Edit, view, and delete your created characters
 - **Conversation History**: Access and manage previous conversations with characters
+- **Local Companion Inference**: Ollama-powered fictional adult characters with personality, moods, structured memories, and compact context
 
 ## Backend
 
@@ -95,6 +96,44 @@ change streams, `bulkWrite`, `replaceOne`, TTL indexes, BSON `ObjectId`, or BSON
 `Date` values. Message records remain embedded in conversation documents, as in
 the existing application; message mutations use the application message
 repository and LioranDB `$push`/`$set` updates.
+
+### Local Ollama companion engine
+
+Install Ollama, start its local service, and pull the primary model (the two
+alternatives are optional):
+
+```bash
+ollama serve
+ollama pull llama3.2:1b
+ollama pull qwen2.5:1.5b
+ollama pull qwen2.5:0.5b
+```
+
+The backend uses `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434`) and the
+model/configuration variables in [`backend/.env.example`](backend/.env.example).
+`OLLAMA_MODEL` is the primary model; character-level `generation` settings can
+override temperature, top-p, repeat penalty, context window, output tokens, and
+the response limit. Responses are capped at 500 Unicode characters by default.
+
+Conversation generation is split into Ollama client, personality, emotional
+state, context selection, prompt construction, memory retrieval, and response
+limit services. Short-term context uses an approximate token budget;
+long-term memories are structured LioranDB records scoped by `clerkId` and
+`characterId`. V1 deliberately uses keyword/importance retrieval and no vector
+embeddings. Explicit preferences and “remember that” statements create memory
+records. Memories can be listed, deleted, or reset through:
+
+```text
+GET    /v1/character/:characterId/memories?clerkId=...
+DELETE /v1/character/:characterId/memories/:memoryId
+POST   /v1/character/:characterId/memories/reset
+```
+
+Existing message clients keep the JSON response contract. To stream Ollama
+tokens, send `Accept: text/event-stream` or `?stream=true` to the message or
+regenerate endpoint; the server emits `token`, `done`, and `error` events and
+persists the final bounded response. Send an `Idempotency-Key` on retried
+message requests to prevent duplicate user/assistant records.
 
 ### API Endpoints
 
