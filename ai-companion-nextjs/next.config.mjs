@@ -1,5 +1,10 @@
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
+
 /** @type {import('next').NextConfig} */
-const nextConfig = {
+const nextConfig = (phase) => ({
+  // Keep dev and production webpack output isolated. This avoids stale or
+  // partially-written chunks when `next dev` and `next build` are both used.
+  distDir: phase === PHASE_DEVELOPMENT_SERVER ? '.next-dev' : '.next',
   // Enable Server Components
   reactStrictMode: true,
   
@@ -28,6 +33,6 @@ const nextConfig = {
     // Warning mode doesn't fail your build in production with warnings
     ignoreDuringBuilds: true,
   },
-};
+});
 
 export default nextConfig;
